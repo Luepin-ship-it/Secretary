@@ -41,7 +41,7 @@ class GdriveCoverResolver
 
     public static function isLikelyFolderCode(string $value): bool
     {
-        return (bool)preg_match('/^(TAN|NING|Tan|Ning|AMPK|FEW)\d{1,4}$/i', trim($value));
+        return (bool)preg_match('/^[A-Za-z]{2,6}\d{1,4}$/', trim($value));
     }
 
     /** @return string[] */
@@ -53,7 +53,7 @@ class GdriveCoverResolver
                 continue;
             }
             $out[] = $v;
-            if (preg_match('/^(TAN|NING|AMPK|FEW)(\d{1,4})$/i', $v, $m)) {
+            if (preg_match('/^([A-Za-z]{2,6})(\d{1,4})$/', $v, $m)) {
                 $alt = ucfirst(strtolower($m[1])) . $m[2];
                 if (!in_array($alt, $out, true)) {
                     $out[] = $alt;
@@ -80,15 +80,20 @@ class GdriveCoverResolver
             return null;
         }
 
-        $fileId = self::fileIdFromUrl($link);
-        if ($fileId !== null) {
-            return self::fileUrlFromId($fileId);
-        }
-
+        // โฟลเดอร์ก่อน — กัน open?id= ของโฟลเดอร์ถูกมองเป็นไฟล์
         $folderId = self::folderIdFromUrl($link);
         if ($folderId !== null) {
             $img = self::firstImageInFolderWithFallback($folderId, $apiKey);
             return $img ? self::fileUrlFromId($img) : null;
+        }
+
+        if (preg_match('#/folders/#', $link)) {
+            return null;
+        }
+
+        $fileId = self::fileIdFromUrl($link);
+        if ($fileId !== null) {
+            return self::fileUrlFromId($fileId);
         }
 
         if ($driveRootId !== null && $driveRootId !== '' && $apiKey !== null && $apiKey !== '') {

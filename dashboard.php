@@ -8,6 +8,7 @@ require_once 'branch_config.php';
 require_once 'ms_report_helpers.php';
 require_once __DIR__ . '/lib/contact_normalize.php';
 require_once __DIR__ . '/lib/gdrive_cover.php';
+require_once __DIR__ . '/lib/gdrive_cover_resolver.php';
 require_once __DIR__ . '/lib/owner_field_normalize.php';
 require_once __DIR__ . '/lib/subscription.php';
 require_once __DIR__ . '/lib/lead_customer_group.php';
@@ -65,7 +66,8 @@ $owner_cols = [
     "has_deed TINYINT DEFAULT NULL COMMENT '1=มีโฉนด 0=ไม่มี'",
     "owner_asking_price_enc TEXT DEFAULT NULL COMMENT 'ราคาที่เจ้าของตั้ง'",
     "sold_date DATE DEFAULT NULL",
-    "maid_enc TEXT DEFAULT NULL COMMENT 'ห้องแม่บ้าน'",
+    "maid_enc TEXT DEFAULT NULL COMMENT 'ห้องแม่บ้าน (เลิกใช้)'",
+    "is_corner_unit TINYINT DEFAULT NULL COMMENT '1=หลังมุม 0=ไม่ใช่หลังมุม'",
     "last_contact_date DATE DEFAULT NULL COMMENT 'ติดต่อล่าสุด'",
     "contact_summary_enc TEXT DEFAULT NULL COMMENT 'สรุปการติดต่อล่าสุด'",
     "price_consult_enc TEXT DEFAULT NULL COMMENT 'Consult ราคา'",
@@ -414,52 +416,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax'])) {
         exit();
     }
 
-    if ($ajax === 'owner_ai_fill') {
-        require_once __DIR__ . '/lib/listing_ai_parser.php';
-        $raw = trim($_POST['raw_text'] ?? '');
-        if ($raw === '') {
-            echo json_encode(['success' => false, 'message' => 'วางข้อความก่อน']);
-            exit();
-        }
-        $ai = listing_ai_parse_owner($raw);
-        if (empty($ai['data'])) {
-            echo json_encode([
-                'success' => false,
-                'message' => implode(', ', $ai['errors'] ?? ['อ่านข้อมูลไม่ได้']),
-            ]);
-            exit();
-        }
-        echo json_encode([
-            'success' => true,
-            'fields' => listing_ai_owner_dashboard_map($ai['data']),
-            'warnings' => $ai['errors'] ?? [],
-        ]);
-        exit();
-    }
-
-    if ($ajax === 'lead_ai_fill') {
-        require_once __DIR__ . '/lib/listing_ai_parser.php';
-        $raw = trim($_POST['raw_text'] ?? '');
-        if ($raw === '') {
-            echo json_encode(['success' => false, 'message' => 'วางข้อความก่อน']);
-            exit();
-        }
-        $ai = listing_ai_parse_lead($raw);
-        if (empty($ai['data'])) {
-            echo json_encode([
-                'success' => false,
-                'message' => implode(', ', $ai['errors'] ?? ['อ่านข้อมูลไม่ได้']),
-            ]);
-            exit();
-        }
-        echo json_encode([
-            'success' => true,
-            'fields' => listing_ai_lead_dashboard_map($ai['data']),
-            'warnings' => $ai['errors'] ?? [],
-        ]);
-        exit();
-    }
-
     if ($ajax === 'owner_save') {
         $oid = (int)($_POST['owner_id'] ?? 0);
         if ($oid <= 0) {
@@ -484,8 +440,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax'])) {
         $has_deed = $_POST['has_deed'] ?? '';
         $has_deed_val = ($has_deed === '' || $has_deed === 'null') ? null : (int)$has_deed;
         $last_contact = preg_match('/^\d{4}-\d{2}-\d{2}$/', $_POST['last_contact'] ?? '') ? $_POST['last_contact'] : null;
+        $contact_summary_plain = trim($_POST['contact_summary'] ?? '');
+        $contact_log_note = trim($_POST['contact_log_note'] ?? '');
+        $contact_log_date = preg_match('/^\d{4}-\d{2}-\d{2}$/', $_POST['contact_log_date'] ?? '')
+            ? $_POST['contact_log_date'] : null;
+        $contact_log_apply = !empty($_POST['contact_log_apply']);
+        // รอบติดต่อใหม่ + ติ๊กใช้เป็นล่าสุด → ทับสรุป/วันที่ล่าสุด
+        if ($contact_log_note !== '' && $contact_log_date && $contact_log_apply) {
+            $last_contact = $contact_log_date;
+            $contact_summary_plain = $contact_log_note;
+        }
         $cover_url = trim($_POST['cover_image_url'] ?? '');
-        $listing_src = trim($_POST['listing_source'] ?? '');
+        $photos_plain = trim($_POST['photos_link'] ?? '');
         $urgency = strtoupper(substr(trim($_POST['owner_urgency'] ?? ''), 0, 1));
         if (!in_array($urgency, ['A', 'B', 'C'], true)) {
             $urgency = null;
@@ -493,7 +459,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax'])) {
         $sales = trim($_POST['sales_status'] ?? 'Sale');
         $mkt = trim($_POST['marketing_status'] ?? '') ?: 'ลงการตลาดแล้ว';
         $transfer = trim($_POST['transfer_fee'] ?? '') ?: '50/50 Transfer Fee';
-        $listing_val = $listing_src !== '' ? $listing_src : null;
+
+        // แปลงลิงก์ Drive (ไฟล์/โฟลเดอร์) → URL ไฟล์รูปปก ก่อนบันทึก
+        $codeStmt = $conn->prepare('SELECT code_list FROM owners WHERE id = ? AND user_id = ? LIMIT 1');
+        $codeStmt->bind_param('ii', $oid, $user_id);
+        $codeStmt->execute();
+        $codeRow = $codeStmt->get_result()->fetch_assoc();
+        $codeStmt->close();
+        $ownerCode = (string)($codeRow['code_list'] ?? '');
+        $driveRoot = trim((string)($user['google_drive_id'] ?? ''));
+        $driveApiKey = defined('GOOGLE_DRIVE_API_KEY') ? trim((string)GOOGLE_DRIVE_API_KEY) : '';
+        $resolveLink = $cover_url !== '' ? $cover_url : $photos_plain;
+        if ($resolveLink !== '') {
+            $resolvedCover = gdrive_resolve_cover_file_url(
+                $resolveLink,
+                $ownerCode,
+                $driveRoot !== '' ? $driveRoot : null,
+                $driveApiKey !== '' ? $driveApiKey : null
+            );
+            if ($resolvedCover !== '') {
+                $cover_url = $resolvedCover;
+            }
+        }
         $cover_val = $cover_url !== '' ? $cover_url : null;
 
         $p_owner_name   = $enc($_POST['owner_name'] ?? '');
@@ -509,13 +496,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax'])) {
         $p_floor        = $enc($_POST['floor'] ?? '');
         $p_direction    = $enc($_POST['direction'] ?? '');
         $strip_price = static fn ($v) => str_replace(',', '', trim((string)$v));
-        $p_price        = $enc($strip_price($_POST['price'] ?? ''));
+        // ราคาขายปัจจุบัน — ฟอร์มหลักหรือช่อง Consult (ช่อง Consult ชนะถ้ามีค่า)
+        $price_main = $strip_price($_POST['price'] ?? '');
+        $price_consult_cur = $strip_price($_POST['consult_current_price'] ?? '');
+        $asking_plain = $price_consult_cur !== '' ? $price_consult_cur : $price_main;
+
+        $log_new_plain = $strip_price($_POST['price_log_new'] ?? '');
+        $log_date = preg_match('/^\d{4}-\d{2}-\d{2}$/', $_POST['price_log_date'] ?? '')
+            ? $_POST['price_log_date'] : null;
+        $log_note = trim($_POST['price_log_note'] ?? '');
+        $log_apply = !empty($_POST['price_log_apply']);
+
+        // ราคาเดิมใน DB ก่อนบันทึก (สำหรับ log)
+        $prevStmt = $conn->prepare('SELECT asking_price_enc FROM owners WHERE id = ? AND user_id = ? LIMIT 1');
+        $prevStmt->bind_param('ii', $oid, $user_id);
+        $prevStmt->execute();
+        $prevRow = $prevStmt->get_result()->fetch_assoc();
+        $prevStmt->close();
+        $old_asking_plain = $strip_price(dec($prevRow['asking_price_enc'] ?? '', $key));
+
+        // ถ้ามีรอบ Consult และติ๊กใช้เป็นราคาปัจจุบัน → ทับ asking
+        if ($log_new_plain !== '' && $log_date && $log_apply) {
+            $asking_plain = $log_new_plain;
+        }
+
+        $p_price        = $enc($asking_plain);
         $p_rent         = $enc($strip_price($_POST['rent'] ?? ''));
         $p_owner_price  = $enc($strip_price($_POST['owner_price'] ?? ''));
-        $p_contact_sum  = $enc($_POST['contact_summary'] ?? '');
-        $p_price_cons   = $enc($_POST['price_consult'] ?? '');
+        $p_contact_sum  = $enc($contact_summary_plain);
         $p_incomplete   = $enc($_POST['incomplete'] ?? '');
-        $p_photos       = $enc($_POST['photos_link'] ?? '');
+        $p_photos       = $enc($photos_plain);
         $map_url_plain  = trim($_POST['map_url'] ?? '');
         $p_map          = $enc($map_url_plain);
 
@@ -524,22 +534,51 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax'])) {
             phone_enc=?, line_id_enc=?, property_type_enc=?, zone_enc=?,
             soi_enc=?, unit_no_enc=?, floor_enc=?, direction_enc=?,
             asking_price_enc=?, rental_price_enc=?, owner_asking_price_enc=?,
-            sales_status=?, owner_urgency=?, contact_summary_enc=?, price_consult_enc=?,
-            last_contact_date=?, listing_source=?, marketing_status=?, incomplete_details_enc=?,
+            sales_status=?, owner_urgency=?, contact_summary_enc=?,
+            last_contact_date=?, marketing_status=?, incomplete_details_enc=?,
             cover_image_url=?, photos_link_enc=?, map_url_enc=?, selling_condition=?, has_deed=?
             WHERE id=? AND user_id=?");
-        $stmt->bind_param("sssssssssssssssssssssssssssiii",
+        $stmt->bind_param("sssssssssssssssssssssssssiii",
             $p_owner_name, $p_name_en, $p_name_th, $p_project,
             $p_phone, $p_line, $p_type, $p_zone,
             $p_soi, $p_unit, $p_floor, $p_direction,
             $p_price, $p_rent, $p_owner_price,
-            $sales, $urgency, $p_contact_sum, $p_price_cons,
-            $last_contact, $listing_val, $mkt, $p_incomplete,
+            $sales, $urgency, $p_contact_sum,
+            $last_contact, $mkt, $p_incomplete,
             $cover_val, $p_photos, $p_map, $transfer, $has_deed_val,
             $oid, $user_id
         );
         $ok = $stmt->execute();
         $stmt->close();
+
+        // บันทึกประวัติ Consult/ปรับราคา (รองรับย้อนหลัง — ไม่บังคับทับราคาถ้าไม่ได้ติ๊ก apply)
+        if ($ok && $log_new_plain !== '' && $log_date) {
+            $old_for_log = $old_asking_plain !== '' ? $old_asking_plain : null;
+            // ถ้าย้อนหลังและไม่ทับราคา — old ว่างได้ จะโชว์แค่ราคาใหม่ในประวัติ
+            if (!$log_apply) {
+                $old_for_log = null;
+            }
+            $old_enc = $old_for_log !== null ? encrypt_data($old_for_log, $key) : null;
+            $new_enc = encrypt_data($log_new_plain, $key);
+            $note_enc = $log_note !== '' ? encrypt_data($log_note, $key) : null;
+            $changed_by = 'agent';
+            $plog = $conn->prepare('INSERT INTO owner_price_logs
+                (owner_id, user_id, log_date, old_price_enc, new_price_enc, changed_by, note_enc)
+                VALUES (?, ?, ?, ?, ?, ?, ?)');
+            $plog->bind_param('iisssss', $oid, $user_id, $log_date, $old_enc, $new_enc, $changed_by, $note_enc);
+            $plog->execute();
+            $plog->close();
+        }
+
+        // บันทึกประวัติการติดต่อ (รองรับย้อนหลัง — ไม่ทับสรุปล่าสุดถ้าไม่ได้ติ๊ก apply)
+        if ($ok && $contact_log_note !== '' && $contact_log_date) {
+            $cnote_enc = encrypt_data($contact_log_note, $key);
+            $clog = $conn->prepare('INSERT INTO owner_contact_logs
+                (owner_id, user_id, contact_date, note_enc) VALUES (?, ?, ?, ?)');
+            $clog->bind_param('iiss', $oid, $user_id, $contact_log_date, $cnote_enc);
+            $clog->execute();
+            $clog->close();
+        }
 
         if ($ok) {
             $codeStmt = $conn->prepare('SELECT code_list FROM owners WHERE id = ? AND user_id = ? LIMIT 1');
@@ -854,6 +893,51 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['ajax'])) {
 
         $lead_payload = dashboard_lead_payload($conn, $user_id, $key, $lead_id);
         echo json_encode(['success' => true, 'message' => 'ลบรายการแล้ว', 'lead' => $lead_payload]);
+        exit();
+    }
+
+    if ($ajax === 'lead_save_info') {
+        $lead_code = trim($_POST['lead_code'] ?? '');
+        if ($lead_code === '') {
+            echo json_encode(['success' => false, 'message' => 'ไม่พบรหัส Lead']);
+            exit();
+        }
+        $stmt = $conn->prepare('SELECT id FROM leads WHERE user_id = ? AND lead_code = ? LIMIT 1');
+        $stmt->bind_param('is', $user_id, $lead_code);
+        $stmt->execute();
+        $lead = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if (!$lead) {
+            echo json_encode(['success' => false, 'message' => 'ไม่พบ Lead']);
+            exit();
+        }
+        $lead_id = (int)$lead['id'];
+
+        $lead_name = trim($_POST['lead_name'] ?? '');
+        if ($lead_name === '') {
+            echo json_encode(['success' => false, 'message' => 'กรุณาระบุชื่อลูกค้า']);
+            exit();
+        }
+        $project = trim($_POST['project'] ?? '');
+        $owner_code = lead_normalize_owner_code($_POST['owner_code'] ?? '');
+        $contact_date = preg_match('/^\d{4}-\d{2}-\d{2}$/', $_POST['contact_date'] ?? '')
+            ? $_POST['contact_date'] : null;
+
+        $name_enc = encrypt_data($lead_name, $key);
+        $project_enc = $project !== '' ? encrypt_data($project, $key) : null;
+
+        $stmt = $conn->prepare('UPDATE leads SET lead_name_enc=?, project_enc=?, owner_code=?, contact_date=?, updated_at=NOW()
+            WHERE id=? AND user_id=?');
+        $stmt->bind_param('ssssii', $name_enc, $project_enc, $owner_code, $contact_date, $lead_id, $user_id);
+        $ok = $stmt->execute();
+        $stmt->close();
+
+        if ($ok) {
+            $lead_payload = dashboard_lead_payload($conn, $user_id, $key, $lead_id);
+            echo json_encode(['success' => true, 'message' => 'บันทึกข้อมูลแล้ว', 'lead' => $lead_payload]);
+        } else {
+            echo json_encode(['success' => false, 'message' => 'บันทึกไม่สำเร็จ']);
+        }
         exit();
     }
 
@@ -1264,7 +1348,8 @@ function map_build_payload($owners, $leads, $key) {
 
     $owner_groups = [];
     foreach ($owners as $o) {
-        if (($o['availability_status'] ?? '') === 'ยกเลิกการขาย') continue;
+        $salesKey = owner_sales_status_key($o);
+        if ($salesKey === 'cancel' || $salesKey === 'sold') continue;
         $project = map_project_label($o, $key);
         $zone = dec($o['zone_enc'] ?? '', $key);
         [$lat, $lng] = map_resolve_owner_coords($o, $key);
@@ -1478,7 +1563,7 @@ $stmt->bind_param("i", $user_id); $stmt->execute();
 $stale_leads = $stmt->get_result()->fetch_all(MYSQLI_ASSOC); $stmt->close();
 
 // ===== ข้อมูลหน้า Product (Owners) =====
-$stmt = $conn->prepare("SELECT * FROM owners WHERE user_id = ? ORDER BY updated_at DESC LIMIT 100");
+$stmt = $conn->prepare("SELECT * FROM owners WHERE user_id = ? ORDER BY listing_date DESC, code_list ASC");
 $stmt->bind_param("i", $user_id); $stmt->execute();
 $owners = $stmt->get_result()->fetch_all(MYSQLI_ASSOC); $stmt->close();
 
@@ -1676,8 +1761,13 @@ if ($has_saved_counts) {
     $pipeline_need = pipeline_suggest_counts($pipeline_need['win']);
 }
 
-// นับจริงในระบบ (resolve จาก Stage Matrix + fallback legacy)
-$stmt = $conn->prepare("SELECT COUNT(*) c FROM owners WHERE user_id = ? AND availability_status = 'ยังขายอยู่'");
+// นับพอร์ตใช้งาน — ไม่นับ Sold/Cancel
+$stmt = $conn->prepare(
+    "SELECT COUNT(*) c FROM owners
+     WHERE user_id = ?
+       AND availability_status = 'ยังขายอยู่'
+       AND LOWER(REPLACE(COALESCE(sales_status,''), ' ', '')) NOT IN ('sold','cancel','cancelled','canceled')"
+);
 $stmt->bind_param("i", $user_id); $stmt->execute();
 $actual_project = (int)$stmt->get_result()->fetch_assoc()['c']; $stmt->close();
 
@@ -1969,11 +2059,11 @@ function lead_display_row($l, $key, $status_logs = [], $owner_prices = [], $stag
         'phone_suspect'   => $phoneMeta['suspect'],
         'line_id'         => $contacts['line_id'],
         'line_url'        => line_profile_url($contacts['line_id']),
-        'chat_url'        => gdrive_cover_url($chat_raw),
+        'chat_url'        => gdrive_cover_url($chat_raw, 'w800'),
         'chat_image_url'  => $chat_raw,
         'chat_photos_link'=> dec($l['chat_photos_link_enc'] ?? '', $key),
-        'win_date'        => $l['win_date'] ?? '',
-        'win_price'       => fmt_price_full(dec($l['win_price_enc'] ?? '', $key)),
+        'win_date'        => ($status === 'Win') ? ($l['win_date'] ?? '') : '',
+        'win_price'       => ($status === 'Win') ? fmt_price_full(dec($l['win_price_enc'] ?? '', $key)) : '',
         'win_payment_method' => $l['win_payment_method'] ?? '',
         'win_payment_label' => match ($l['win_payment_method'] ?? '') {
             'cash' => 'เงินสด',
@@ -2034,8 +2124,8 @@ function lead_display_row($l, $key, $status_logs = [], $owner_prices = [], $stag
 }
 
 /** แปลงลิงก์ Google Drive เป็น URL รูปปก */
-function gdrive_cover_url($url) {
-    return gdrive_cover_display_url($url);
+function gdrive_cover_url($url, $sz = 'w240') {
+    return gdrive_cover_display_url($url, $sz);
 }
 
 /** สถานะ sales มาตรฐาน (sale / sale&available=ขาย+เช่า / rent / cancel / sold) */
@@ -2169,9 +2259,9 @@ function urgency_meta($grade) {
         return null;
     }
     $map = [
-        'A' => ['grade' => 'A', 'label' => 'Hot', 'icon' => 'flame', 'timeline' => '1–3 เดือน', 'desc' => 'รีบมาก อยากขายให้ได้เร็ว ถ้าขายไม่ได้มีผลกระทบมาก'],
-        'B' => ['grade' => 'B', 'label' => 'Warm', 'icon' => 'thermometer', 'timeline' => '4–6 เดือน', 'desc' => 'รีบแต่ยังรอได้ เช่น มีบ้านหลังใหม่ ยังผ่อนหลังเดิมได้'],
-        'C' => ['grade' => 'C', 'label' => 'Cold', 'icon' => 'snowflake', 'timeline' => 'ภายในปีนี้', 'desc' => 'รอได้ ไม่ขายไม่กระทบชีวิต แต่อยากขาย'],
+        'A' => ['grade' => 'A', 'label' => 'Critical', 'icon' => 'flame', 'timeline' => '1–3 เดือน', 'desc' => 'รีบมาก อยากขายให้ได้เร็ว ถ้าขายไม่ได้มีผลกระทบมาก'],
+        'B' => ['grade' => 'B', 'label' => 'Alert', 'icon' => 'bell', 'timeline' => '4–6 เดือน', 'desc' => 'รีบแต่ยังรอได้ เช่น มีบ้านหลังใหม่ ยังผ่อนหลังเดิมได้'],
+        'C' => ['grade' => 'C', 'label' => 'Chill', 'icon' => 'snowflake', 'timeline' => 'ภายในปีนี้', 'desc' => 'รอได้ ไม่ขายไม่กระทบชีวิต แต่อยากขาย'],
     ];
     $m = $map[$g];
     $m['class'] = potential_class($g);
@@ -2206,16 +2296,84 @@ function is_condo_type($ptype) {
         || strpos($p, 'อพาร์ท') !== false || strpos($p, 'apartment') !== false;
 }
 
+/**
+ * กลุ่มประเภททรัพย์สำหรับฟิลเตอร์ Product
+ * house | townhouse | land | commercial | office | factory | ''
+ */
+function owner_property_type_group($ptype): string {
+    $p = mb_strtolower(trim((string)$ptype));
+    if ($p === '') return '';
+    if (strpos($p, 'โรงงาน') !== false || strpos($p, 'factory') !== false
+        || strpos($p, 'warehouse') !== false || strpos($p, 'โกดัง') !== false) {
+        return 'factory';
+    }
+    if (strpos($p, 'สำนักงาน') !== false || strpos($p, 'office') !== false) {
+        return 'office';
+    }
+    if (strpos($p, 'พาณิชย์') !== false || strpos($p, 'commercial') !== false
+        || strpos($p, 'shop') !== false || strpos($p, 'อาคารพาณิช') !== false) {
+        return 'commercial';
+    }
+    if (strpos($p, 'ที่ดิน') !== false || $p === 'land' || strpos($p, 'land ') !== false) {
+        return 'land';
+    }
+    if (strpos($p, 'ทาวน์') !== false || strpos($p, 'townhome') !== false
+        || strpos($p, 'townhouse') !== false || strpos($p, 'town house') !== false) {
+        return 'townhouse';
+    }
+    if (strpos($p, 'บ้าน') !== false || strpos($p, 'house') !== false
+        || strpos($p, 'detached') !== false || strpos($p, 'semi') !== false) {
+        return 'house';
+    }
+    return '';
+}
+
+/** ลงการตลาดแล้วหรือยัง (ไม่นับสถานะข้อมูลไม่ครบเป็น “ลงแล้ว”) */
+function owner_is_marketed($status): bool {
+    $s = trim((string)$status);
+    if ($s === '' || $s === 'ข้อมูลยังไม่ครบ') return false;
+    if (preg_match('/ยังไม่(ลง|ได้ลง|ลิส)/u', $s)) return false;
+    return (bool)preg_match('/ลง(ลิส|การตลาด|ตลาด)/u', $s);
+}
+
+/** ข้อมูลครบหรือไม่ — จากสถานะการตลาดเท่านั้น (Remark ≠ ข้อมูลขาด) */
+function owner_is_data_complete($status, $incomplete = ''): bool {
+    return trim((string)$status) !== 'ข้อมูลยังไม่ครบ';
+}
+
 /** ป้ายทิศตามประเภททรัพย์ */
 function direction_label_for_type($ptype) {
     return is_condo_type($ptype) ? 'ทิศระเบียง' : 'หน้าบ้านหันทิศ';
+}
+
+/** Corner Unit → ข้อความสั้น + ไอคอน (ไม่พึ่งสีอย่างเดียว) */
+function owner_corner_label($raw): string {
+    if ($raw === null || $raw === '') {
+        return '';
+    }
+    if (is_string($raw) && !is_numeric($raw)) {
+        $v = strtolower(trim($raw));
+        if (in_array($v, ['true', '1', 'yes', 'y', 'ใช่', 'หลังมุม'], true)) {
+            return '✅หลังมุม';
+        }
+        if (in_array($v, ['false', '0', 'no', 'n', 'ไม่', 'ไม่ใช่', 'ไม่ใช่หลังมุม'], true)) {
+            return '⛔หลังมุม';
+        }
+        return '';
+    }
+    return ((int)$raw === 1) ? '✅หลังมุม' : '⛔หลังมุม';
 }
 
 /** รวมข้อมูล owner สำหรับแสดงผล + infowindow */
 function owner_display_row($o, $key, $contact_logs = [], $price_logs = []) {
     $name_en = dec($o['project_name_en_enc'] ?? '', $key);
     if ($name_en === '') $name_en = dec($o['project_enc'], $key);
-    $cover_raw = $o['cover_image_url'] ?? '';
+    $cover_raw = trim((string)($o['cover_image_url'] ?? ''));
+    $photos_raw = dec($o['photos_link_enc'] ?? '', $key);
+    // ถ้ายังไม่มี cover แต่มีลิงก์โฟลเดอร์รูป — ใช้เป็นแหล่งรูปปกตอนแสดง
+    if ($cover_raw === '' && $photos_raw !== '') {
+        $cover_raw = $photos_raw;
+    }
     $last_upd  = owner_last_updated_at($o, $contact_logs);
     $fields = repair_shifted_owner_fields([
         'asking_price'  => dec($o['asking_price_enc'], $key),
@@ -2241,7 +2399,8 @@ function owner_display_row($o, $key, $contact_logs = [], $price_logs = []) {
         'last_updated'    => $last_upd,
         'last_updated_fmt'=> owner_date_short_th($last_upd),
         'elapsed_th'      => owner_elapsed_th($last_upd),
-        'cover_url'       => gdrive_cover_url($cover_raw),
+        'cover_url'       => gdrive_cover_url($cover_raw, 'w240'),
+        'cover_url_lg'    => gdrive_cover_url($cover_raw, 'w800'),
         'owner_name'      => dec($o['owner_name_enc'], $key),
         'phone'           => format_phone_display($contacts['phone']),
         'phone_raw'       => $contacts['phone'],
@@ -2256,12 +2415,15 @@ function owner_display_row($o, $key, $contact_logs = [], $price_logs = []) {
             return ['date' => $l['contact_date'], 'note' => dec($l['note_enc'], $key)];
         }, $contact_logs),
         'price_logs'      => array_map(function ($l) use ($key) {
+            $oldRaw = normalize_price_string(dec($l['old_price_enc'] ?? '', $key));
+            $newRaw = normalize_price_string(dec($l['new_price_enc'], $key));
             return [
-                'date'       => $l['log_date'],
-                'old_price'  => fmt_price_full(dec($l['old_price_enc'] ?? '', $key)),
-                'new_price'  => fmt_price_full(dec($l['new_price_enc'], $key)),
-                'changed_by' => price_changed_by_label($l['changed_by'] ?? 'owner'),
-                'note'       => dec($l['note_enc'] ?? '', $key),
+                'date'           => $l['log_date'],
+                'old_price'      => fmt_price_full($oldRaw),
+                'new_price'      => fmt_price_full($newRaw),
+                'old_price_raw'  => $oldRaw,
+                'new_price_raw'  => $newRaw,
+                'note'           => dec($l['note_enc'] ?? '', $key),
             ];
         }, $price_logs),
         'listing_source'  => listing_source_label($o['listing_source'] ?? ''),
@@ -2269,6 +2431,8 @@ function owner_display_row($o, $key, $contact_logs = [], $price_logs = []) {
         'marketing_date'  => $o['marketing_date'] ?? '',
         'marketing_status'=> $o['marketing_status'] ?? '',
         'has_deed'        => isset($o['has_deed']) ? ($o['has_deed'] === null ? '' : ((int)$o['has_deed'] ? 'มี' : 'ไม่มี')) : '',
+        // Sheet Remark เก็บใน incomplete_details_enc — เป็นหมายเหตุ ไม่ใช่รายการข้อมูลขาด
+        'remark'          => dec($o['incomplete_details_enc'], $key),
         'incomplete'      => dec($o['incomplete_details_enc'], $key),
         'sold_date'       => $o['sold_date'] ?? '',
         'sold_by'         => dec($o['sold_by_enc'], $key),
@@ -2294,10 +2458,14 @@ function owner_display_row($o, $key, $contact_logs = [], $price_logs = []) {
         'bed'             => dec($o['bed_enc'], $key),
         'bath'            => dec($o['bath_enc'], $key),
         'maid'            => dec($o['maid_enc'] ?? '', $key),
+        'is_corner_unit'  => isset($o['is_corner_unit']) && $o['is_corner_unit'] !== null && $o['is_corner_unit'] !== ''
+            ? (int)$o['is_corner_unit']
+            : null,
+        'corner_label'    => owner_corner_label($o['is_corner_unit'] ?? null),
         'parking'         => dec($o['parking_enc'], $key),
         'transfer_fee'    => $o['selling_condition'] ?? '',
         'map_url'         => dec($o['map_url_enc'], $key),
-        'photos_link'     => dec($o['photos_link_enc'] ?? '', $key),
+        'photos_link'     => $photos_raw,
         'urgency'         => strtoupper(trim($o['owner_urgency'] ?? '')),
         'urgency_class'   => ($o['owner_urgency'] ?? '') !== '' ? potential_class($o['owner_urgency']) : '',
     ];
@@ -4068,35 +4236,84 @@ function potential_class($p) {
   <section id="page-products" class="page px-5 space-y-4 hidden">
     <div class="flex items-center justify-between">
       <h1 class="text-xl font-bold">Product</h1>
-      <span class="text-xs text-[var(--muted)]"><?php echo count($owners); ?> รายการ</span>
+      <span id="product-count-label" class="text-xs text-[var(--muted)]"><?php
+        $product_total = count($owners);
+        $product_pages = max(1, (int)ceil($product_total / 20));
+        echo $product_total . ' รายการ' . ($product_total > 20 ? ' · หน้า 1/' . $product_pages : '');
+      ?></span>
     </div>
 
-    <div class="relative">
-      <i data-lucide="search" class="w-4 h-4 text-[var(--faint)] absolute left-3.5 top-1/2 -translate-y-1/2"></i>
-      <input id="search-products" type="text" placeholder="ค้นหาทรัพย์ / โครงการ / โซน..."
-             class="w-full pl-10 pr-4 py-2.5 bg-[var(--card)] border border-[var(--border)] rounded-xl text-sm placeholder-[var(--faint)] focus:outline-none focus:ring-2 focus:ring-[#E2E800]"
-             oninput="applyProductFilters()">
+    <div class="flex flex-col sm:flex-row gap-2">
+      <div class="relative flex-1 min-w-0">
+        <i data-lucide="search" class="w-4 h-4 text-[var(--faint)] absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+        <input id="search-products" type="text" placeholder="ค้นหาทรัพย์ / โครงการ / โซน..."
+               class="w-full pl-10 pr-4 py-2.5 bg-[var(--card)] border border-[var(--border)] rounded-xl text-sm placeholder-[var(--faint)] focus:outline-none focus:ring-2 focus:ring-[#E2E800]"
+               oninput="applyProductFilters()">
+      </div>
+      <div class="flex items-center gap-2 shrink-0 sm:w-[15.5rem]">
+        <button type="button" id="product-sort-dir"
+                class="w-10 h-10 shrink-0 rounded-xl border border-[var(--border)] bg-[var(--card)] flex items-center justify-center text-[var(--text-2)] active:scale-95 transition"
+                aria-label="สลับทิศทางเรียงลำดับ เป็น Z→A"
+                title="สลับ A→Z / Z→A"
+                onclick="toggleProductSortDir()">
+          <i data-lucide="arrow-down-a-z" class="w-4 h-4" aria-hidden="true"></i>
+        </button>
+        <select id="product-sort" class="app-select app-select--compact app-select--sort w-full"
+                aria-label="เรียงลำดับรายการทรัพย์" onchange="syncProductSortDirBtn(); applyProductFilters()">
+          <option value="listing_date" selected>วันที่รับลิส</option>
+          <option value="code">Code listing</option>
+          <option value="name">ชื่อโครงการ</option>
+        </select>
+      </div>
     </div>
 
-    <!-- ตัวกรองเกรดความรีบ -->
-    <div class="flex gap-2 overflow-x-auto no-scrollbar -mx-5 px-5 pb-1">
-      <?php
-      $grade_filters = [
-          'ทั้งหมด' => '',
-          'A·Hot'   => 'A',
-          'B·Warm'  => 'B',
-          'C·Cold'  => 'C',
-      ];
-      $gf_first = true;
-      foreach ($grade_filters as $label => $grade):
-          $gmeta = $grade !== '' ? urgency_meta($grade) : null;
-      ?>
-      <button type="button" onclick="filterProductGrade(this, '<?php echo $grade; ?>')"
-              class="product-grade-filter shrink-0 text-xs font-bold px-3.5 py-1.5 rounded-full border transition inline-flex items-center gap-1.5 <?php echo $gf_first ? 'bg-[#E2E800] text-[#141414] border-[#E2E800]' : 'bg-[var(--card)] text-[var(--muted)] border-[var(--border)]'; ?>">
-        <?php if ($gmeta): ?><i data-lucide="<?php echo $gmeta['icon']; ?>" class="w-3.5 h-3.5"></i><?php endif; ?>
-        <?php echo htmlspecialchars($label); ?>
+    <!-- ตัวกรองแบบ dropdown -->
+    <div class="flex flex-col sm:flex-row gap-2 sm:items-stretch">
+      <div class="grid grid-cols-2 lg:grid-cols-5 gap-2 flex-1 min-w-0">
+        <select id="product-filter-grade" class="app-select app-select--compact w-full"
+                aria-label="กรองความรีบ" onchange="applyProductFilters()">
+          <option value="" selected>ความรีบ: ทั้งหมด</option>
+          <option value="A">ความรีบ: Critical</option>
+          <option value="B">ความรีบ: Alert</option>
+          <option value="C">ความรีบ: Chill</option>
+        </select>
+        <select id="product-filter-type" class="app-select app-select--compact w-full"
+                aria-label="กรองประเภททรัพย์" onchange="applyProductFilters()">
+          <option value="" selected>ประเภท: ทั้งหมด</option>
+          <option value="house">บ้านเดี่ยว/แฝด</option>
+          <option value="townhouse">ทาวน์เฮ้าส์</option>
+          <option value="land">ที่ดิน</option>
+          <option value="commercial">อาคารพาณิชย์</option>
+          <option value="office">อาคารสำนักงาน</option>
+          <option value="factory">โรงงาน</option>
+        </select>
+        <select id="product-filter-mkt" class="app-select app-select--compact w-full"
+                aria-label="กรองลงการตลาด" onchange="applyProductFilters()">
+          <option value="" selected>การตลาด: ทั้งหมด</option>
+          <option value="listed">ลงแล้ว</option>
+          <option value="unlisted">ยังไม่ลง</option>
+        </select>
+        <select id="product-filter-data" class="app-select app-select--compact w-full"
+                aria-label="กรองความครบของข้อมูล" onchange="applyProductFilters()">
+          <option value="" selected>ข้อมูล: ทั้งหมด</option>
+          <option value="complete">ข้อมูลครบ</option>
+          <option value="incomplete">ข้อมูลไม่ครบ</option>
+        </select>
+        <select id="product-filter-sales" class="app-select app-select--compact w-full"
+                aria-label="กรองสถานะขาย" onchange="applyProductFilters()">
+          <option value="active" selected>สถานะ: ใช้งานอยู่</option>
+          <option value="">สถานะ: ทั้งหมด</option>
+          <option value="sold">สถานะ: Sold</option>
+          <option value="cancel">สถานะ: Cancel</option>
+        </select>
+      </div>
+      <button type="button" id="product-filters-clear"
+              class="shrink-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--card)] text-xs font-bold text-[var(--muted)] active:scale-95 transition whitespace-nowrap"
+              aria-label="ล้างค่าตัวกรองและคำค้นหา"
+              onclick="clearProductFilters()">
+        <i data-lucide="rotate-ccw" class="w-3.5 h-3.5" aria-hidden="true"></i>
+        ล้างค่า
       </button>
-      <?php $gf_first = false; endforeach; ?>
     </div>
 
     <?php if (count($owners) === 0): ?>
@@ -4108,14 +4325,31 @@ function potential_class($p) {
     <?php endif; ?>
 
     <ul id="list-products" class="space-y-3 desktop-list-2col">
-      <?php foreach ($owners as $o):
+      <?php
+      $product_page_size = 20;
+      $product_idx = 0;
+      foreach ($owners as $o):
         $d = $owner_details_map[$o['id']];
         $search_blob = strtolower($o['code_list'] . ' ' . $d['name_en'] . ' ' . $d['name_th'] . ' ' . $d['property_type'] . ' ' . $d['zone'] . ' ' . $d['owner_name']);
         $st_card = $d['status_card'];
+        $sort_name = trim(($d['name_en'] !== '' ? $d['name_en'] : $d['name_th']));
+        $type_group = owner_property_type_group($d['property_type'] ?? '');
+        $is_marketed = owner_is_marketed($d['marketing_status'] ?? '') ? '1' : '0';
+        $is_complete = owner_is_data_complete($d['marketing_status'] ?? '') ? '1' : '0';
+        $sales_key = owner_sales_status_key($o);
+        $product_page_hidden = $product_idx >= $product_page_size ? ' hidden' : '';
+        $product_idx++;
       ?>
-      <li class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-3 flex gap-3 cursor-pointer active:scale-[0.99] transition"
+      <li class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-3 flex gap-3 cursor-pointer active:scale-[0.99] transition<?php echo $product_page_hidden; ?>"
           data-search="<?php echo htmlspecialchars($search_blob); ?>"
           data-grade="<?php echo htmlspecialchars($d['urgency']); ?>"
+          data-type-group="<?php echo htmlspecialchars($type_group); ?>"
+          data-marketed="<?php echo $is_marketed; ?>"
+          data-complete="<?php echo $is_complete; ?>"
+          data-sales-key="<?php echo htmlspecialchars($sales_key); ?>"
+          data-listing-date="<?php echo htmlspecialchars((string)($d['listing_date'] ?? '')); ?>"
+          data-code="<?php echo htmlspecialchars((string)($d['code'] ?? '')); ?>"
+          data-name="<?php echo htmlspecialchars($sort_name); ?>"
           data-owner-id="<?php echo (int)$o['id']; ?>"
           onclick="openProductDetail(<?php echo (int)$o['id']; ?>)">
         <!-- รูปปก -->
@@ -4174,6 +4408,25 @@ function potential_class($p) {
       </li>
       <?php endforeach; ?>
     </ul>
+    <?php
+      $product_pager_total = count($owners);
+      $product_pager_pages = max(1, (int)ceil($product_pager_total / 20));
+      $product_pager_to = min(20, $product_pager_total);
+      $product_show_pager = $product_pager_total > 20;
+    ?>
+    <div id="product-pager" class="pl-matrix-pager<?php echo $product_show_pager ? '' : ' hidden'; ?>" role="navigation" aria-label="เปลี่ยนหน้ารายการ Product">
+      <button type="button" id="product-page-prev" class="pl-matrix-pager-btn" disabled aria-disabled="true">
+        <i data-lucide="chevron-left" class="w-3.5 h-3.5"></i><span>ก่อนหน้า</span>
+      </button>
+      <span id="product-pager-info" class="pl-matrix-pager-info"><?php
+        if ($product_show_pager) {
+          echo 'หน้า 1 / ' . $product_pager_pages . ' · แสดง 1–' . $product_pager_to . ' จาก ' . $product_pager_total;
+        }
+      ?></span>
+      <button type="button" id="product-page-next" class="pl-matrix-pager-btn"<?php echo $product_show_pager ? '' : ' disabled aria-disabled="true"'; ?>>
+        <span>ถัดไป</span><i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
+      </button>
+    </div>
   </section>
 
   <!-- ============================================================ -->
@@ -5084,9 +5337,9 @@ function potential_class($p) {
         </div>
         <div class="flex flex-wrap gap-1.5">
         <button type="button" class="map-owner-grade px-2.5 py-1 rounded-lg border border-[#E2E800] bg-[#E2E800]/15 text-[10px] font-bold text-[var(--accent-text)]" data-grade="" data-on="1">เกรดทั้งหมด</button>
-        <button type="button" class="map-owner-grade px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[10px] font-bold text-[var(--muted)] inline-flex items-center gap-1" data-grade="A"><i data-lucide="flame" class="w-3 h-3"></i>A·Hot</button>
-        <button type="button" class="map-owner-grade px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[10px] font-bold text-[var(--muted)] inline-flex items-center gap-1" data-grade="B"><i data-lucide="thermometer" class="w-3 h-3"></i>B·Warm</button>
-        <button type="button" class="map-owner-grade px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[10px] font-bold text-[var(--muted)] inline-flex items-center gap-1" data-grade="C"><i data-lucide="snowflake" class="w-3 h-3"></i>C·Cold</button>
+        <button type="button" class="map-owner-grade px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[10px] font-bold text-[var(--muted)] inline-flex items-center gap-1" data-grade="A"><i data-lucide="flame" class="w-3 h-3"></i>Critical</button>
+        <button type="button" class="map-owner-grade px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[10px] font-bold text-[var(--muted)] inline-flex items-center gap-1" data-grade="B"><i data-lucide="bell" class="w-3 h-3"></i>Alert</button>
+        <button type="button" class="map-owner-grade px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--card)] text-[10px] font-bold text-[var(--muted)] inline-flex items-center gap-1" data-grade="C"><i data-lucide="snowflake" class="w-3 h-3"></i>Chill</button>
         </div>
       </div>
       <div id="map-project-filter" class="hidden space-y-2">
@@ -5329,17 +5582,13 @@ function potential_class($p) {
         <h3 class="text-[11px] font-bold text-[var(--muted)] mb-2 flex items-center gap-1.5">
           <i data-lucide="images" class="w-3.5 h-3.5"></i> รูปภาพ
         </h3>
-        <div id="pd-cover-wrap" class="infowin-cover-desktop rounded-xl overflow-hidden bg-[var(--surface)] border border-[var(--border)] aspect-video flex items-center justify-center mb-2">
+        <div id="pd-cover-wrap" class="infowin-cover-desktop rounded-xl overflow-hidden bg-[var(--surface)] border border-[var(--border)] aspect-video flex items-center justify-center">
           <img id="pd-cover" src="" alt="" class="w-full h-full object-cover hidden">
           <div id="pd-cover-ph" class="flex flex-col items-center text-[var(--faint)] py-8">
             <i data-lucide="building-2" class="w-10 h-10 mb-2"></i>
             <span class="text-xs">ยังไม่มีรูปปก</span>
           </div>
         </div>
-        <a id="pd-photos-link" href="#" target="_blank" rel="noopener"
-           class="hidden w-full flex items-center justify-center gap-2 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--card)] text-xs font-bold text-[var(--accent-text)] active:scale-[0.98] transition">
-          <i data-lucide="folder-open" class="w-4 h-4"></i> ดูรูปทั้งหมด (Google Drive)
-        </a>
       </section>
 
       <!-- ราคา (sidebar บน desktop) -->
@@ -5367,10 +5616,22 @@ function potential_class($p) {
         </a>
         <p id="pd-map-none" class="text-xs text-[var(--faint)]">ยังไม่มีลิงก์แผนที่</p>
       </section>
+
+      <!-- Google Drive รูปภาพ — สไตล์เดียวกับที่ตั้ง -->
+      <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 infowin-aside-drive">
+        <h3 class="text-[11px] font-bold text-[var(--muted)] mb-2 flex items-center gap-1.5">
+          <i data-lucide="folder-open" class="w-3.5 h-3.5"></i> รูปภาพ Google Drive
+        </h3>
+        <a id="pd-drive-link" href="#" target="_blank" rel="noopener"
+           class="hidden w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-[#E2E800] text-[#141414] text-xs font-bold active:scale-[0.98] transition">
+          <i data-lucide="external-link" class="w-4 h-4"></i> เปิดโฟลเดอร์รูป
+        </a>
+        <p id="pd-drive-none" class="text-xs text-[var(--faint)]">ยังไม่มีลิงก์ Google Drive</p>
+      </section>
       </div>
 
       <div class="infowin-main space-y-5 lg:space-y-0">
-      <!-- เจ้าของ -->
+      <!-- 1) เจ้าของ + ที่อยู่ คู่กัน -->
       <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-2">
         <h3 class="text-[11px] font-bold text-[var(--muted)] flex items-center gap-1.5">
           <i data-lucide="user" class="w-3.5 h-3.5"></i> เจ้าของทรัพย์
@@ -5384,15 +5645,6 @@ function potential_class($p) {
         </div>
       </section>
 
-      <section id="pd-linked-leads-section" class="hidden bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-2">
-        <h3 class="text-[11px] font-bold text-[var(--muted)] flex items-center gap-1.5">
-          <i data-lucide="users" class="w-3.5 h-3.5"></i> ลูกค้าที่สนใจทรัพย์นี้
-          <span id="pd-linked-leads-count" class="text-[10px] font-normal text-[var(--faint)]"></span>
-        </h3>
-        <ul id="pd-linked-leads" class="space-y-2"></ul>
-      </section>
-
-      <!-- ที่อยู่ -->
       <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-2">
         <h3 class="text-[11px] font-bold text-[var(--muted)] flex items-center gap-1.5">
           <i data-lucide="map-pin" class="w-3.5 h-3.5"></i> ที่อยู่
@@ -5407,84 +5659,12 @@ function potential_class($p) {
         </div>
       </section>
 
-      <!-- แหล่งที่มา Listing -->
-      <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-2">
-        <h3 class="text-[11px] font-bold text-[var(--muted)] flex items-center gap-1.5">
-          <i data-lucide="inbox" class="w-3.5 h-3.5"></i> ข้อมูล Listing
-        </h3>
-        <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs">
-          <span class="text-[var(--faint)]">ช่องทาง</span><span id="pd-source">-</span>
-          <span class="text-[var(--faint)]">วันที่ได้ Listing</span><span id="pd-listing-date">-</span>
-          <span class="text-[var(--faint)]">วันที่ทำการตลาด</span><span id="pd-marketing-date">-</span>
-          <span class="text-[var(--faint)]">โฉนด</span><span id="pd-deed" class="inline-flex items-center gap-1">-</span>
-          <span class="text-[var(--faint)]">สถานะการตลาด</span><span id="pd-mkt-status">-</span>
-        </div>
-        <p id="pd-incomplete-wrap" class="hidden mt-2 text-[11px] text-amber-400/90 flex items-start gap-1.5">
-          <i data-lucide="alert-triangle" class="w-3.5 h-3.5 shrink-0 mt-0.5"></i>
-          <span><strong>ข้อมูลที่ยังขาด:</strong> <span id="pd-incomplete"></span></span>
-        </p>
-      </section>
-
-      <!-- เกรดความเร่งด่วน -->
-      <section id="pd-urgency-section" class="hidden bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4">
-        <h3 class="text-[11px] font-bold text-[var(--muted)] mb-2 flex items-center gap-1.5">
-          <i data-lucide="gauge" class="w-3.5 h-3.5"></i> เกรดความเร่งด่วน
-        </h3>
-        <div id="pd-urgency-body" class="flex items-start gap-3">
-          <span id="pd-urgency-badge" class="text-xs font-bold px-2.5 py-1.5 rounded-full shrink-0 inline-flex items-center gap-1">-</span>
-          <div class="min-w-0 text-xs space-y-0.5">
-            <p id="pd-urgency-timeline" class="font-bold">-</p>
-            <p id="pd-urgency-desc" class="text-[var(--muted)] leading-snug">-</p>
-          </div>
-        </div>
-      </section>
-
-      <!-- ติดต่อ & Follow -->
-      <section class="infowin-span-2 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-3">
-        <h3 class="text-[11px] font-bold text-[var(--muted)] flex items-center gap-1.5">
-          <i data-lucide="phone-call" class="w-3.5 h-3.5"></i> ติดต่อ &amp; Follow
-        </h3>
-        <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs">
-          <span class="text-[var(--faint)]">ล่าสุดติดต่อ</span><span id="pd-last-contact" class="font-medium">-</span>
-          <span class="text-[var(--faint)]">ผลการติดต่อ</span><span id="pd-contact-summary" class="leading-snug">-</span>
-          <span class="text-[var(--faint)]">Consult ราคา</span><span id="pd-price-consult" class="leading-snug">-</span>
-        </div>
-        <div>
-          <p class="text-[10px] font-bold text-[var(--faint)] mb-2 flex items-center gap-1">
-            <i data-lucide="history" class="w-3 h-3"></i> ประวัติการติดต่อ
-          </p>
-          <ul id="pd-contact-history" class="space-y-2 text-xs"></ul>
-          <p id="pd-contact-empty" class="hidden text-xs text-[var(--faint)]">ยังไม่มีประวัติการติดต่อ</p>
-        </div>
-      </section>
-
-      <!-- ประวัติปรับราคา -->
+      <!-- 2) รายละเอียดทรัพย์ เต็มแถว -->
       <section class="infowin-span-2 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-2">
-        <h3 class="text-[11px] font-bold text-[var(--muted)] flex items-center gap-1.5">
-          <i data-lucide="trending-down" class="w-3.5 h-3.5"></i> ประวัติปรับราคา
-        </h3>
-        <ul id="pd-price-history" class="space-y-2 text-xs"></ul>
-        <p id="pd-price-empty" class="text-xs text-[var(--faint)]">ยังไม่มีประวัติปรับราคา</p>
-      </section>
-
-      <!-- ขายแล้ว -->
-      <section id="pd-sold-section" class="hidden bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-2">
-        <h3 class="text-[11px] font-bold text-[var(--muted)] flex items-center gap-1.5">
-          <i data-lucide="check-circle" class="w-3.5 h-3.5"></i> ขายแล้ว
-        </h3>
-        <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs">
-          <span class="text-[var(--faint)]">วันที่ขายได้</span><span id="pd-sold-date">-</span>
-          <span class="text-[var(--faint)]">ใครขาย</span><span id="pd-sold-by">-</span>
-          <span class="text-[var(--faint)]">ราคาจบ</span><span id="pd-sold-price" class="font-bold">-</span>
-        </div>
-      </section>
-
-      <!-- โครงการ -->
-      <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-2">
         <h3 class="text-[11px] font-bold text-[var(--muted)] flex items-center gap-1.5">
           <i data-lucide="building-2" class="w-3.5 h-3.5"></i> โครงการ
         </h3>
-        <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs">
+        <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs lg:grid-cols-[auto_1fr_auto_1fr] lg:gap-x-4">
           <span class="text-[var(--faint)]">ชื่อ EN</span><span id="pd-name-en" class="font-medium">-</span>
           <span class="text-[var(--faint)]">ชื่อ TH</span><span id="pd-name-th">-</span>
           <span class="text-[var(--faint)]">ประเภท</span><span id="pd-type">-</span>
@@ -5492,15 +5672,16 @@ function potential_class($p) {
           <span class="text-[var(--faint)]">สถานะ</span>
           <span id="pd-status" class="inline-flex items-center gap-1 font-bold">-</span>
           <span class="text-[var(--faint)]">รหัส</span><span id="pd-code2" class="font-mono">-</span>
+          <span class="text-[var(--faint)]">Remark</span>
+          <span id="pd-remark" class="leading-snug whitespace-pre-wrap lg:col-span-3">-</span>
         </div>
       </section>
 
-      <!-- พื้นที่ & ห้อง -->
-      <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-2">
+      <section class="infowin-span-2 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-2">
         <h3 class="text-[11px] font-bold text-[var(--muted)] flex items-center gap-1.5">
           <i data-lucide="layout-grid" class="w-3.5 h-3.5"></i> พื้นที่ &amp; ห้อง
         </h3>
-        <div class="grid grid-cols-2 gap-2 text-xs">
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
           <div class="bg-[var(--surface)] rounded-xl p-2.5 text-center">
             <p class="text-[var(--faint)] text-[10px]">ไร่·งาน·ตร.ว.</p>
             <p id="pd-area-land" class="font-bold mt-0.5">-</p>
@@ -5518,13 +5699,83 @@ function potential_class($p) {
             <p id="pd-bath" class="font-bold mt-0.5">-</p>
           </div>
           <div class="bg-[var(--surface)] rounded-xl p-2.5 text-center">
-            <p class="text-[var(--faint)] text-[10px] flex items-center justify-center gap-1"><i data-lucide="sparkles" class="w-3 h-3"></i>แม่บ้าน</p>
-            <p id="pd-maid" class="font-bold mt-0.5">-</p>
+            <p class="text-[var(--faint)] text-[10px] flex items-center justify-center gap-1"><i data-lucide="box" class="w-3 h-3"></i>ตำแหน่ง</p>
+            <p id="pd-corner" class="font-bold mt-0.5 inline-flex items-center justify-center gap-1">-</p>
           </div>
           <div class="bg-[var(--surface)] rounded-xl p-2.5 text-center">
             <p class="text-[var(--faint)] text-[10px] flex items-center justify-center gap-1"><i data-lucide="car" class="w-3 h-3"></i>จอดรถ</p>
             <p id="pd-parking" class="font-bold mt-0.5">-</p>
           </div>
+        </div>
+      </section>
+
+      <section id="pd-linked-leads-section" class="hidden infowin-span-2 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-2">
+        <h3 class="text-[11px] font-bold text-[var(--muted)] flex items-center gap-1.5">
+          <i data-lucide="users" class="w-3.5 h-3.5"></i> ลูกค้าที่สนใจทรัพย์นี้
+          <span id="pd-linked-leads-count" class="text-[10px] font-normal text-[var(--faint)]"></span>
+        </h3>
+        <ul id="pd-linked-leads" class="space-y-2"></ul>
+      </section>
+
+      <!-- 3) Listing → ติดต่อ → ประวัติ -->
+      <section class="infowin-span-2 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-2">
+        <h3 class="text-[11px] font-bold text-[var(--muted)] flex items-center gap-1.5">
+          <i data-lucide="inbox" class="w-3.5 h-3.5"></i> ข้อมูล Listing
+        </h3>
+        <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs lg:grid-cols-[auto_1fr_auto_1fr] lg:gap-x-4">
+          <span class="text-[var(--faint)]">วันที่ได้ Listing</span><span id="pd-listing-date">-</span>
+          <span class="text-[var(--faint)]">วันที่ทำการตลาด</span><span id="pd-marketing-date">-</span>
+          <span class="text-[var(--faint)]">โฉนด</span><span id="pd-deed" class="inline-flex items-center gap-1">-</span>
+          <span class="text-[var(--faint)]">สถานะการตลาด</span><span id="pd-mkt-status">-</span>
+        </div>
+      </section>
+
+      <section id="pd-urgency-section" class="hidden infowin-span-2 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4">
+        <h3 class="text-[11px] font-bold text-[var(--muted)] mb-2 flex items-center gap-1.5">
+          <i data-lucide="gauge" class="w-3.5 h-3.5"></i> เกรดความเร่งด่วน
+        </h3>
+        <div id="pd-urgency-body" class="flex items-start gap-3">
+          <span id="pd-urgency-badge" class="text-xs font-bold px-2.5 py-1.5 rounded-full shrink-0 inline-flex items-center gap-1">-</span>
+          <div class="min-w-0 text-xs space-y-0.5">
+            <p id="pd-urgency-timeline" class="font-bold">-</p>
+            <p id="pd-urgency-desc" class="text-[var(--muted)] leading-snug">-</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="infowin-span-2 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-3">
+        <h3 class="text-[11px] font-bold text-[var(--muted)] flex items-center gap-1.5">
+          <i data-lucide="phone-call" class="w-3.5 h-3.5"></i> ติดต่อ &amp; Follow
+        </h3>
+        <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs">
+          <span class="text-[var(--faint)]">ล่าสุดติดต่อ</span><span id="pd-last-contact" class="font-medium">-</span>
+          <span class="text-[var(--faint)]">ผลการติดต่อ</span><span id="pd-contact-summary" class="leading-snug">-</span>
+        </div>
+        <div>
+          <p class="text-[10px] font-bold text-[var(--faint)] mb-2 flex items-center gap-1">
+            <i data-lucide="history" class="w-3 h-3"></i> ประวัติการติดต่อ
+          </p>
+          <ul id="pd-contact-history" class="space-y-2 text-xs"></ul>
+          <p id="pd-contact-empty" class="hidden text-xs text-[var(--faint)]">ยังไม่มีประวัติการติดต่อ</p>
+        </div>
+      </section>
+
+      <section class="infowin-span-2 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-2">
+        <h3 class="text-[11px] font-bold text-[var(--muted)] flex items-center gap-1.5">
+          <i data-lucide="trending-down" class="w-3.5 h-3.5"></i> ประวัติปรับราคา
+        </h3>
+        <ul id="pd-price-history" class="space-y-2 text-xs"></ul>
+        <p id="pd-price-empty" class="text-xs text-[var(--faint)]">ยังไม่มีประวัติปรับราคา</p>
+      </section>
+
+      <section id="pd-sold-section" class="hidden infowin-span-2 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-2">
+        <h3 class="text-[11px] font-bold text-[var(--muted)] flex items-center gap-1.5">
+          <i data-lucide="check-circle" class="w-3.5 h-3.5"></i> ขายแล้ว
+        </h3>
+        <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs">
+          <span class="text-[var(--faint)]">วันที่ขายได้</span><span id="pd-sold-date">-</span>
+          <span class="text-[var(--faint)]">ใครขาย</span><span id="pd-sold-by">-</span>
+          <span class="text-[var(--faint)]">ราคาจบ</span><span id="pd-sold-price" class="font-bold">-</span>
         </div>
       </section>
 
@@ -5555,20 +5806,6 @@ function potential_class($p) {
     <form id="product-edit-form" class="overflow-y-auto flex-1 px-5 py-4 space-y-4 text-sm pb-4">
       <input type="hidden" id="edit-owner-id" name="owner_id" value="">
       <p class="text-[11px] text-[var(--muted)]">แก้ในเว็บได้เลย ไม่ต้องกลับไปแก้ใน LINE</p>
-
-      <div class="rounded-2xl border border-[rgba(226,232,0,0.35)] bg-[rgba(226,232,0,0.06)] p-3 space-y-2">
-        <label for="owner-magic-paste" class="text-[11px] font-bold flex items-center gap-1.5 text-[var(--text-2)]">
-          <i data-lucide="sparkles" class="w-3.5 h-3.5 text-[var(--accent-text)]" aria-hidden="true"></i>
-          วางข้อความดิบให้ AI กรอกออโต้
-        </label>
-        <textarea id="owner-magic-paste" class="edit-inp min-h-[88px] text-xs" rows="4"
-                  placeholder="เช่น ขายบ้านเพฟ รามอินทรา 35 ตร.ว. 3 นอน 2 น้ำ 5 ล้าน ติดต่อคุณต้อง 081…"></textarea>
-        <button type="button" id="owner-magic-fill"
-                class="w-full py-2.5 rounded-xl bg-[#141414] text-[#E2E800] text-xs font-bold active:scale-[0.98] transition">
-          ⚡ AI กรอกฟอร์ม (เฉพาะช่องว่าง)
-        </button>
-        <p id="owner-magic-status" class="text-[10px] text-[var(--faint)] leading-snug" role="status"></p>
-      </div>
 
       <fieldset class="space-y-2">
         <legend class="text-[11px] font-bold text-[var(--muted)]">เจ้าของ</legend>
@@ -5615,30 +5852,72 @@ function potential_class($p) {
         </select>
         <select id="edit-urgency" class="edit-inp">
           <option value="">— ยังไม่ระบุ —</option>
-          <option value="A">A · Hot</option>
-          <option value="B">B · Warm</option>
-          <option value="C">C · Cold</option>
+          <option value="A">A · Critical</option>
+          <option value="B">B · Alert</option>
+          <option value="C">C · Chill</option>
         </select>
         <input id="edit-transfer" class="edit-inp" placeholder="ค่าธรรมเนียมโอน">
       </fieldset>
 
       <fieldset class="space-y-2">
         <legend class="text-[11px] font-bold text-[var(--muted)]">ติดต่อ &amp; Listing</legend>
-        <input id="edit-last-contact" type="date" class="edit-inp">
-        <textarea id="edit-contact-summary" class="edit-inp min-h-[72px]" placeholder="ผลการติดต่อล่าสุด"></textarea>
-        <textarea id="edit-price-consult" class="edit-inp min-h-[56px]" placeholder="Consult ราคา"></textarea>
-        <select id="edit-listing-source" class="edit-inp">
-          <option value="">— ช่องทาง —</option>
-          <option value="survey">Survey</option>
-          <option value="fb">Facebook</option>
-          <option value="livinginsider">LivingInsider</option>
-          <option value="other">เว็บอื่นๆ</option>
-        </select>
+
+        <div class="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 space-y-2">
+          <p class="text-[11px] font-bold text-[var(--muted)] flex items-center gap-1.5">
+            <i data-lucide="phone-call" class="w-3.5 h-3.5" aria-hidden="true"></i>
+            ติดต่อ Owner
+          </p>
+          <label class="block text-[10px] font-bold text-[var(--faint)]" for="edit-contact-summary">ผลการติดต่อล่าสุด</label>
+          <textarea id="edit-contact-summary" class="edit-inp min-h-[72px]" placeholder="สรุปการคุยล่าสุด (แก้ได้)"></textarea>
+          <label class="block text-[10px] font-bold text-[var(--faint)]" for="edit-last-contact">วันที่ติดต่อล่าสุด</label>
+          <input id="edit-last-contact" type="date" class="edit-inp">
+          <div class="border-t border-[var(--border)] pt-2 space-y-2">
+            <p class="text-[10px] font-bold text-[var(--faint)]">เพิ่มรอบติดต่อใหม่ / ย้อนหลัง</p>
+            <label class="block text-[10px] font-bold text-[var(--faint)]" for="edit-contact-log-date">วันที่คุย</label>
+            <input id="edit-contact-log-date" type="date" class="edit-inp">
+            <label class="block text-[10px] font-bold text-[var(--faint)]" for="edit-contact-log-note">รายละเอียดรอบนี้</label>
+            <textarea id="edit-contact-log-note" class="edit-inp min-h-[64px]" placeholder="สรุปที่คุยในรอบนี้ — จะถูกเก็บในประวัติ"></textarea>
+            <label class="flex items-start gap-2 text-[11px] text-[var(--text-2)] cursor-pointer select-none">
+              <input id="edit-contact-log-apply" type="checkbox" class="mt-0.5 accent-[#E2E800]" checked>
+              <span>
+                <span class="font-bold">ใช้เป็นผลการติดต่อล่าสุด</span>
+                <span class="block text-[10px] text-[var(--faint)] mt-0.5 leading-snug">
+                  ปิดไว้เมื่อใส่ประวัติย้อนหลัง — จะบันทึก log อย่างเดียว ไม่ทับสรุปล่าสุด
+                </span>
+              </span>
+            </label>
+          </div>
+        </div>
+
+        <div class="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 space-y-2">
+          <p class="text-[11px] font-bold text-[var(--muted)] flex items-center gap-1.5">
+            <i data-lucide="badge-dollar-sign" class="w-3.5 h-3.5" aria-hidden="true"></i>
+            Consult ราคา
+          </p>
+          <label class="block text-[10px] font-bold text-[var(--faint)]" for="edit-consult-current">ราคาขายปัจจุบัน</label>
+          <input id="edit-consult-current" class="edit-inp fmt-num" inputmode="numeric" placeholder="ราคาขายที่ตั้งอยู่ตอนนี้">
+          <label class="block text-[10px] font-bold text-[var(--faint)]" for="edit-price-log-new">ราคาที่อัพเดต / Consult</label>
+          <input id="edit-price-log-new" class="edit-inp fmt-num" inputmode="numeric" placeholder="ราคาใหม่ที่คุย/ปรับ (ถ้ามี)">
+          <label class="block text-[10px] font-bold text-[var(--faint)]" for="edit-price-log-date">วันที่อัพเดต</label>
+          <input id="edit-price-log-date" type="date" class="edit-inp">
+          <label class="block text-[10px] font-bold text-[var(--faint)]" for="edit-price-log-note">โน้ตประกอบ (ถ้ามี)</label>
+          <input id="edit-price-log-note" class="edit-inp" placeholder="เช่น consult ลดเหลือ 4.8 ลบ.">
+          <label class="flex items-start gap-2 text-[11px] text-[var(--text-2)] cursor-pointer select-none">
+            <input id="edit-price-log-apply" type="checkbox" class="mt-0.5 accent-[#E2E800]" checked>
+            <span>
+              <span class="font-bold">ใช้ราคาใหม่เป็นราคาขายปัจจุบัน</span>
+              <span class="block text-[10px] text-[var(--faint)] mt-0.5 leading-snug">
+                ปิดไว้เมื่อใส่ประวัติย้อนหลัง — จะบันทึก log อย่างเดียว ไม่ทับราคาขาย
+              </span>
+            </span>
+          </label>
+        </div>
+
         <select id="edit-marketing-status" class="edit-inp">
           <option value="ลงการตลาดแล้ว">ลงการตลาดแล้ว</option>
           <option value="ข้อมูลยังไม่ครบ">ข้อมูลยังไม่ครบ</option>
         </select>
-        <textarea id="edit-incomplete" class="edit-inp min-h-[56px]" placeholder="ข้อมูลที่ยังขาด"></textarea>
+        <textarea id="edit-incomplete" class="edit-inp min-h-[56px]" placeholder="Remark / หมายเหตุเพิ่มเติม"></textarea>
         <select id="edit-has-deed" class="edit-inp">
           <option value="">— โฉนด —</option>
           <option value="1">มีโฉนด</option>
@@ -5653,7 +5932,7 @@ function potential_class($p) {
           <i data-lucide="upload" class="w-4 h-4"></i> เปิดโฟลเดอร์ Drive อัปโหลดรูป
         </a>
         <p id="edit-drive-hint" class="text-[10px] text-[var(--faint)] leading-snug"></p>
-        <input id="edit-cover-url" class="edit-inp" placeholder="ลิงก์รูปปก (URL รูปหรือ Drive)">
+        <input id="edit-cover-url" class="edit-inp" placeholder="ลิงก์รูปปก Drive (ไฟล์หรือโฟลเดอร์ที่แชร์ Anyone with link)">
         <input id="edit-photos-link" class="edit-inp" placeholder="ลิงก์โฟลเดอร์รูปทั้งหมด">
       </fieldset>
     </form>
@@ -5716,18 +5995,37 @@ function potential_class($p) {
         </a>
       </section>
 
-      <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-2">
+      <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 space-y-3">
         <h3 class="text-[11px] font-bold text-[var(--muted)] flex items-center gap-1.5">
           <i data-lucide="contact" class="w-3.5 h-3.5 shrink-0 text-[var(--muted)]"></i> ข้อมูล
         </h3>
-        <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs">
-          <span class="text-[var(--faint)]">ชื่อลูกค้า</span><span id="ld-name" class="font-bold">-</span>
-          <span class="text-[var(--faint)]">โครงการ</span><span id="ld-project" class="font-medium">-</span>
-          <span class="text-[var(--faint)]">รหัสทรัพย์</span><span id="ld-owner-code-wrap" class="font-mono font-medium">-</span>
-          <p id="ld-owner-link-hint" class="hidden col-span-2 text-[10px] text-[var(--muted)] leading-snug flex items-start gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5">
-            <i data-lucide="link-2" class="w-3.5 h-3.5 shrink-0 mt-px" aria-hidden="true"></i>
-            <span id="ld-owner-link-hint-text"></span>
-          </p>
+        <form id="lead-info-form" class="space-y-2.5 text-xs">
+          <input type="hidden" id="ld-info-code" name="lead_code" value="">
+          <div>
+            <label for="ld-info-name" class="block text-[10px] font-bold text-[var(--faint)] mb-1">ชื่อลูกค้า</label>
+            <input type="text" id="ld-info-name" name="lead_name" class="edit-inp w-full font-bold" placeholder="ชื่อลูกค้า" autocomplete="off">
+          </div>
+          <div>
+            <label for="ld-info-project" class="block text-[10px] font-bold text-[var(--faint)] mb-1">โครงการ</label>
+            <input type="text" id="ld-info-project" name="project" class="edit-inp w-full" placeholder="โครงการที่สนใจ" autocomplete="off">
+          </div>
+          <div>
+            <label for="ld-info-owner-code" class="block text-[10px] font-bold text-[var(--faint)] mb-1">รหัสทรัพย์</label>
+            <input type="text" id="ld-info-owner-code" name="owner_code" class="edit-inp w-full font-mono" list="ld-owner-code-options" placeholder="เช่น TAN123" autocomplete="off">
+            <p id="ld-owner-link-hint" class="hidden mt-1.5 text-[10px] text-[var(--muted)] leading-snug flex items-start gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5">
+              <i data-lucide="link-2" class="w-3.5 h-3.5 shrink-0 mt-px" aria-hidden="true"></i>
+              <span id="ld-owner-link-hint-text"></span>
+            </p>
+          </div>
+          <div>
+            <label for="ld-info-inbound" class="block text-[10px] font-bold text-[var(--faint)] mb-1">วันที่เข้ามา</label>
+            <input type="date" id="ld-info-inbound" name="contact_date" class="edit-inp w-full">
+          </div>
+          <button type="submit" id="ld-info-save-btn" class="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-[var(--text)] text-[var(--bg)] text-xs font-bold active:opacity-80">
+            <i data-lucide="save" class="w-3.5 h-3.5"></i> บันทึกข้อมูล
+          </button>
+        </form>
+        <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs pt-1 border-t border-[var(--border)]">
           <span id="ld-units-sent-aside-label" class="text-[var(--faint)] hidden">เสนอไปแล้ว</span><span id="ld-units-sent-aside" class="font-medium hidden">-</span>
           <span id="ld-offered-aside-label" class="text-[var(--faint)] hidden">รายการที่เสนอ</span><span id="ld-offered-aside" class="hidden text-[11px] leading-snug whitespace-pre-wrap">-</span>
           <span id="ld-product-price-label" class="text-[var(--faint)] hidden">ราคาทรัพย์</span><span id="ld-product-price" class="font-bold hidden">-</span>
@@ -5740,7 +6038,6 @@ function potential_class($p) {
           <span id="ld-line-label" class="text-[var(--faint)] hidden">LINE</span>
           <span id="ld-line-wrap" class="font-medium hidden"></span>
           <span id="ld-budget-aside-label" class="text-[var(--faint)] hidden">งบประมาณ</span><span id="ld-budget-aside" class="font-bold hidden"></span>
-          <span id="ld-inbound-aside-label" class="text-[var(--faint)] hidden">วันที่เข้ามา</span><span id="ld-inbound-aside" class="hidden"></span>
         </div>
       </section>
       </div>
@@ -5826,19 +6123,6 @@ function potential_class($p) {
         </div>
         <form id="lead-case-form" class="text-xs hidden">
           <input type="hidden" id="ld-case-code" name="lead_code" value="">
-          <div class="rounded-2xl border border-[rgba(226,232,0,0.35)] bg-[rgba(226,232,0,0.06)] p-3 space-y-2 mb-3">
-            <label for="lead-magic-paste" class="text-[10px] font-bold flex items-center gap-1.5 text-[var(--text-2)]">
-              <i data-lucide="sparkles" class="w-3.5 h-3.5 text-[var(--accent-text)]" aria-hidden="true"></i>
-              วางข้อความดิบให้ AI กรอกออโต้
-            </label>
-            <textarea id="lead-magic-paste" class="edit-inp w-full min-h-[72px]" rows="3"
-                      placeholder="วางแชทลูกค้า / โน้ตดิบ…"></textarea>
-            <button type="button" id="lead-magic-fill"
-                    class="w-full py-2 rounded-xl bg-[#141414] text-[#E2E800] text-[10px] font-bold active:scale-[0.98] transition">
-              ⚡ AI กรอกเคส (เฉพาะช่องว่าง)
-            </button>
-            <p id="lead-magic-status" class="text-[10px] text-[var(--faint)] leading-snug" role="status"></p>
-          </div>
           <div class="ld-case-grid ld-case-grid--wide gap-3">
             <div class="ld-case-field ld-case-field--potential ld-case-span-3 bg-[var(--surface)] border border-[var(--border)] rounded-xl px-3 py-2">
               <label for="ld-case-potential" class="text-[10px] font-bold text-[var(--accent-text)] mb-1 flex items-center gap-1">
@@ -6846,26 +7130,166 @@ function filterList(listName, query) {
   });
 }
 
-// ===== กรอง Product ตามเกรด + ค้นหา =====
-let productGradeFilter = '';
-function applyProductFilters() {
-  const q = (document.getElementById('search-products')?.value || '').trim().toLowerCase();
-  document.querySelectorAll('#list-products > li').forEach(li => {
-    const okSearch = !q || (li.dataset.search || '').includes(q);
-    const okGrade  = !productGradeFilter || li.dataset.grade === productGradeFilter;
-    li.classList.toggle('hidden', !(okSearch && okGrade));
-  });
+// ===== กรอง Product ตามเกรด/ประเภท/การตลาด + ค้นหา + เรียง + แบ่งหน้า =====
+const PRODUCT_PAGE_SIZE = 20;
+let productPage = 1;
+/** 'asc' = A→Z / เก่า→ใหม่ · 'desc' = Z→A / ใหม่→เก่า (ค่าเริ่มต้นของวันที่รับลิส) */
+let productSortDir = 'desc';
+
+function productEmptyLast(aEmpty, bEmpty, cmp) {
+  if (aEmpty && bEmpty) return 0;
+  if (aEmpty) return 1;
+  if (bEmpty) return -1;
+  return cmp;
 }
-function filterProductGrade(btn, grade) {
-  productGradeFilter = grade;
-  document.querySelectorAll('.product-grade-filter').forEach(b => {
-    b.classList.remove('bg-[#E2E800]', 'text-[#141414]', 'border-[#E2E800]');
-    b.classList.add('bg-[var(--card)]', 'text-[var(--muted)]', 'border-[var(--border)]');
-  });
-  btn.classList.add('bg-[#E2E800]', 'text-[#141414]', 'border-[#E2E800]');
-  btn.classList.remove('bg-[var(--card)]', 'text-[var(--muted)]', 'border-[var(--border)]');
+
+function compareProductItems(a, b, field, dir) {
+  let cmp = 0;
+  if (field === 'code') {
+    cmp = (a.dataset.code || '').localeCompare(b.dataset.code || '', 'en', { numeric: true, sensitivity: 'base' });
+  } else if (field === 'name') {
+    cmp = (a.dataset.name || '').localeCompare(b.dataset.name || '', 'th', { numeric: true, sensitivity: 'base' });
+  } else {
+    const da = a.dataset.listingDate || '';
+    const db = b.dataset.listingDate || '';
+    // ไม่มีวันที่ — ไว้ท้ายลิสต์เสมอ ไม่ว่า asc/desc
+    if (!da || !db) return productEmptyLast(!da, !db, 0);
+    cmp = da.localeCompare(db);
+  }
+  return dir === 'desc' ? -cmp : cmp;
+}
+
+function syncProductSortDirBtn() {
+  const btn = document.getElementById('product-sort-dir');
+  if (!btn) return;
+  const isAsc = productSortDir === 'asc';
+  const field = document.getElementById('product-sort')?.value || 'listing_date';
+  let label;
+  if (field === 'listing_date') {
+    label = isAsc ? 'เรียงวันที่เก่า→ใหม่' : 'เรียงวันที่ใหม่→เก่า';
+  } else {
+    label = isAsc ? 'เรียง A→Z' : 'เรียง Z→A';
+  }
+  btn.setAttribute('aria-label', 'สลับทิศทาง: ตอนนี้' + label);
+  btn.title = label + ' (กดเพื่อสลับ)';
+  btn.innerHTML = isAsc
+    ? '<i data-lucide="arrow-down-a-z" class="w-4 h-4" aria-hidden="true"></i>'
+    : '<i data-lucide="arrow-up-z-a" class="w-4 h-4" aria-hidden="true"></i>';
+  if (window.lucide) lucide.createIcons();
+}
+
+function toggleProductSortDir() {
+  productSortDir = productSortDir === 'asc' ? 'desc' : 'asc';
+  syncProductSortDirBtn();
   applyProductFilters();
 }
+
+function clearProductFilters() {
+  const search = document.getElementById('search-products');
+  if (search) search.value = '';
+  ['product-filter-grade', 'product-filter-type', 'product-filter-mkt', 'product-filter-data'].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.value = '';
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  const salesEl = document.getElementById('product-filter-sales');
+  if (salesEl) {
+    salesEl.value = 'active';
+    salesEl.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  applyProductFilters();
+}
+
+function applyProductFilters(opts) {
+  const resetPage = !opts || opts.resetPage !== false;
+  if (resetPage) productPage = 1;
+
+  const q = (document.getElementById('search-products')?.value || '').trim().toLowerCase();
+  const sortField = document.getElementById('product-sort')?.value || 'listing_date';
+  const gradeFilter = document.getElementById('product-filter-grade')?.value || '';
+  const typeFilter = document.getElementById('product-filter-type')?.value || '';
+  const mktFilter = document.getElementById('product-filter-mkt')?.value || '';
+  const dataFilter = document.getElementById('product-filter-data')?.value || '';
+  const salesFilter = document.getElementById('product-filter-sales')?.value || 'active';
+  const list = document.getElementById('list-products');
+  const items = Array.from(document.querySelectorAll('#list-products > li'));
+  const matched = items.filter(li => {
+    const okSearch = !q || (li.dataset.search || '').includes(q);
+    const okGrade = !gradeFilter || li.dataset.grade === gradeFilter;
+    const okType = !typeFilter || li.dataset.typeGroup === typeFilter;
+    const marketed = li.dataset.marketed === '1';
+    const complete = li.dataset.complete === '1';
+    const salesKey = li.dataset.salesKey || 'sale';
+    const okMkt = !mktFilter
+      || (mktFilter === 'listed' && marketed)
+      || (mktFilter === 'unlisted' && !marketed);
+    const okData = !dataFilter
+      || (dataFilter === 'complete' && complete)
+      || (dataFilter === 'incomplete' && !complete);
+    const okSales = !salesFilter
+      || (salesFilter === 'active' && salesKey !== 'sold' && salesKey !== 'cancel')
+      || (salesFilter === 'sold' && salesKey === 'sold')
+      || (salesFilter === 'cancel' && salesKey === 'cancel');
+    return okSearch && okGrade && okType && okMkt && okData && okSales;
+  });
+
+  matched.sort((a, b) => compareProductItems(a, b, sortField, productSortDir));
+  if (list) {
+    const matchedSet = new Set(matched);
+    matched.forEach(li => list.appendChild(li));
+    items.forEach(li => { if (!matchedSet.has(li)) list.appendChild(li); });
+  }
+
+  const total = matched.length;
+  const totalPages = Math.max(1, Math.ceil(total / PRODUCT_PAGE_SIZE) || 1);
+  if (productPage > totalPages) productPage = totalPages;
+  if (productPage < 1) productPage = 1;
+
+  const pageStart = (productPage - 1) * PRODUCT_PAGE_SIZE;
+  const pageEnd = pageStart + PRODUCT_PAGE_SIZE;
+
+  items.forEach(li => li.classList.add('hidden'));
+  matched.forEach((li, i) => {
+    if (i >= pageStart && i < pageEnd) li.classList.remove('hidden');
+  });
+
+  const countEl = document.getElementById('product-count-label');
+  if (countEl) {
+    const pageHint = total > PRODUCT_PAGE_SIZE ? ' · หน้า ' + productPage + '/' + totalPages : '';
+    countEl.textContent = total + ' รายการ' + pageHint;
+  }
+
+  const pager = document.getElementById('product-pager');
+  const info = document.getElementById('product-pager-info');
+  const prevBtn = document.getElementById('product-page-prev');
+  const nextBtn = document.getElementById('product-page-next');
+  if (pager && info && prevBtn && nextBtn) {
+    if (total > PRODUCT_PAGE_SIZE) {
+      const from = total ? pageStart + 1 : 0;
+      const to = Math.min(pageStart + PRODUCT_PAGE_SIZE, total);
+      pager.classList.remove('hidden');
+      info.textContent = 'หน้า ' + productPage + ' / ' + totalPages + ' · แสดง ' + from + '–' + to + ' จาก ' + total;
+      prevBtn.disabled = productPage <= 1;
+      prevBtn.setAttribute('aria-disabled', productPage <= 1 ? 'true' : 'false');
+      nextBtn.disabled = productPage >= totalPages;
+      nextBtn.setAttribute('aria-disabled', productPage >= totalPages ? 'true' : 'false');
+    } else {
+      pager.classList.add('hidden');
+    }
+  }
+}
+
+function productGoPage(delta) {
+  productPage += delta;
+  applyProductFilters({ resetPage: false });
+  document.getElementById('page-products')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+document.getElementById('product-page-prev')?.addEventListener('click', () => productGoPage(-1));
+document.getElementById('product-page-next')?.addEventListener('click', () => productGoPage(1));
+syncProductSortDirBtn();
+applyProductFilters();
 
 // ===== กรอง Lead ตามสถานะ + เดือน =====
 let leadStatusFilter = '';
@@ -8313,6 +8737,11 @@ function pdRenderContactHistory(logs) {
     ul.appendChild(li);
   });
 }
+function pdPriceDigits(val) {
+  const digits = String(val == null ? '' : val).replace(/\D/g, '');
+  return digits ? Number(digits) : null;
+}
+
 function pdRenderPriceHistory(logs) {
   const ul = document.getElementById('pd-price-history');
   const empty = document.getElementById('pd-price-empty');
@@ -8326,20 +8755,56 @@ function pdRenderPriceHistory(logs) {
   logs.forEach(item => {
     const li = document.createElement('li');
     li.className = 'bg-[var(--surface)] border border-[var(--border)] rounded-xl px-3 py-2';
-    let html = '<p class="text-[10px] text-[var(--faint)] flex items-center gap-1 mb-0.5"><i data-lucide="calendar" class="w-3 h-3"></i>' + pdFmtDate(item.date) + ' · <i data-lucide="user" class="w-3 h-3"></i>' + pdEsc(item.changed_by || '-') + '</p>';
-    html += '<p class="font-bold">' + pdEsc(item.old_price ? item.old_price + ' → ' : '') + pdEsc(item.new_price || '-') + '</p>';
+    const oldN = pdPriceDigits(item.old_price_raw != null ? item.old_price_raw : item.old_price);
+    const newN = pdPriceDigits(item.new_price_raw != null ? item.new_price_raw : item.new_price);
+    let dir = 'same';
+    if (oldN != null && newN != null) {
+      if (newN > oldN) dir = 'up';
+      else if (newN < oldN) dir = 'down';
+    }
+
+    let dirBadge = '';
+    if (dir === 'up') {
+      dirBadge = '<span class="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-md border border-[var(--border-2)] bg-[var(--chip)] text-[var(--text)]">'
+        + '<i data-lucide="arrow-up" class="w-3 h-3" aria-hidden="true"></i>ปรับขึ้น</span>';
+    } else if (dir === 'down') {
+      dirBadge = '<span class="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-md border border-status-yes bg-status-yes text-status-yes">'
+        + '<i data-lucide="arrow-down" class="w-3 h-3" aria-hidden="true"></i>ปรับลง</span>';
+    } else if (oldN != null && newN != null) {
+      dirBadge = '<span class="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded-md border border-[var(--border)] bg-[var(--card)] text-[var(--muted)]">'
+        + '<i data-lucide="minus" class="w-3 h-3" aria-hidden="true"></i>เท่าเดิม</span>';
+    }
+
+    let html = '<p class="text-[10px] text-[var(--faint)] flex items-center gap-1.5 mb-1 flex-wrap">'
+      + '<span class="inline-flex items-center gap-1"><i data-lucide="calendar" class="w-3 h-3"></i>' + pdFmtDate(item.date) + '</span>'
+      + (dirBadge ? '<span aria-hidden="true">·</span>' + dirBadge : '')
+      + '</p>';
+
+    const midIcon = dir === 'up' ? 'arrow-up' : (dir === 'down' ? 'arrow-down' : 'arrow-right');
+    if (item.old_price) {
+      html += '<p class="font-bold inline-flex items-center gap-1.5 flex-wrap">'
+        + '<span>' + pdEsc(item.old_price) + '</span>'
+        + '<i data-lucide="' + midIcon + '" class="w-3.5 h-3.5 shrink-0" aria-hidden="true"></i>'
+        + '<span>' + pdEsc(item.new_price || '-') + '</span>'
+        + '</p>';
+    } else {
+      html += '<p class="font-bold">' + pdEsc(item.new_price || '-') + '</p>';
+    }
     if (item.note) html += '<p class="text-[var(--muted)] mt-0.5 leading-snug">' + pdEsc(item.note) + '</p>';
     li.innerHTML = html;
     ul.appendChild(li);
   });
+  if (window.lucide) lucide.createIcons();
 }
 
 function driveFolderUrl(d) {
-  const link = d.photos_link || '';
+  const link = (d.photos_link || '').trim();
+  if (!link) return '';
+  if (/^https?:\/\//i.test(link)) return link;
   const m = link.match(/\/folders\/([a-zA-Z0-9_-]+)/);
   if (m) return 'https://drive.google.com/drive/folders/' + m[1];
   if (USER_DRIVE_ID) return 'https://drive.google.com/drive/folders/' + USER_DRIVE_ID;
-  return null;
+  return '';
 }
 function driveUploadHint(d) {
   const name = (d.name_en || d.name_th || 'อัลบั้ม').trim();
@@ -8350,101 +8815,6 @@ function setVal(id, val) {
   const el = document.getElementById(id);
   if (el) el.value = (val != null && val !== undefined) ? val : '';
 }
-function fillIfEmpty(id, val) {
-  const el = document.getElementById(id);
-  if (!el || val == null || String(val).trim() === '') return;
-  if (String(el.value || '').trim() !== '') return;
-  el.value = val;
-}
-async function runOwnerMagicFill() {
-  const raw = document.getElementById('owner-magic-paste')?.value?.trim() || '';
-  const btn = document.getElementById('owner-magic-fill');
-  const status = document.getElementById('owner-magic-status');
-  if (!raw) {
-    if (status) status.textContent = 'วางข้อความจากเจ้าของทรัพย์ก่อน';
-    return;
-  }
-  if (btn) btn.disabled = true;
-  if (status) status.textContent = 'กำลังให้ AI อ่านข้อมูล…';
-  const fd = new FormData();
-  fd.append('ajax', 'owner_ai_fill');
-  fd.append('raw_text', raw);
-  try {
-    const res = await fetch(window.location.pathname + window.location.search, { method: 'POST', body: fd });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.message || 'อ่านข้อมูลไม่ได้');
-    const f = data.fields || {};
-    fillIfEmpty('edit-owner-name', f.owner_name);
-    fillIfEmpty('edit-phone', f.phone);
-    fillIfEmpty('edit-line-id', f.line_id);
-    fillIfEmpty('edit-name-en', f.name_en);
-    fillIfEmpty('edit-name-th', f.name_th);
-    fillIfEmpty('edit-type', f.property_type);
-    fillIfEmpty('edit-zone', f.zone);
-    fillIfEmpty('edit-soi', f.soi);
-    fillIfEmpty('edit-unit', f.unit_no);
-    fillIfEmpty('edit-floor', f.floor);
-    fillIfEmpty('edit-direction', f.direction);
-    fillIfEmpty('edit-map', f.map_url);
-    fillIfEmpty('edit-price', f.price);
-    fillIfEmpty('edit-rent', f.rent);
-    fillIfEmpty('edit-owner-price', f.owner_price);
-    if (f.sales_status) fillIfEmpty('edit-sales-status', f.sales_status);
-    if (f.owner_urgency) fillIfEmpty('edit-urgency', f.owner_urgency);
-    fillIfEmpty('edit-transfer', f.transfer_fee);
-    fillIfEmpty('edit-photos-link', f.photos_link);
-    fillIfEmpty('edit-contact-summary', f.contact_summary);
-    mountAllFmtNums(document.getElementById('product-edit-form'));
-    const warn = (data.warnings || []).filter(Boolean);
-    if (status) {
-      status.textContent = warn.length
-        ? '✓ เติมช่องว่างแล้ว · ยังขาด: ' + warn.join(', ')
-        : '✓ เติมช่องว่างแล้ว — ตรวจสอบก่อนกดบันทึก';
-    }
-    lucide.createIcons();
-  } catch (e) {
-    if (status) status.textContent = e.message || 'อ่านข้อมูลไม่ได้';
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-async function runLeadMagicFill() {
-  const raw = document.getElementById('lead-magic-paste')?.value?.trim() || '';
-  const btn = document.getElementById('lead-magic-fill');
-  const status = document.getElementById('lead-magic-status');
-  if (!raw) {
-    if (status) status.textContent = 'วางข้อความจากลูกค้าก่อน';
-    return;
-  }
-  if (btn) btn.disabled = true;
-  if (status) status.textContent = 'กำลังให้ AI อ่านข้อมูล…';
-  const fd = new FormData();
-  fd.append('ajax', 'lead_ai_fill');
-  fd.append('raw_text', raw);
-  try {
-    const res = await fetch(window.location.pathname + window.location.search, { method: 'POST', body: fd });
-    const data = await res.json();
-    if (!data.success) throw new Error(data.message || 'อ่านข้อมูลไม่ได้');
-    const f = data.fields || {};
-    fillIfEmpty('ld-case-background', f.background);
-    fillIfEmpty('ld-case-pain', f.pain_point);
-    fillIfEmpty('ld-case-requirement', f.requirement);
-    fillIfEmpty('ld-case-financial', f.financials);
-    fillIfEmpty('ld-case-timeline', f.timeline);
-    fillIfEmpty('ld-case-budget', f.budget);
-    if (f.potential) fillIfEmpty('ld-case-potential', f.potential);
-    fillIfEmpty('ld-case-owner-code', f.owner_code);
-    mountAllFmtNums(document.getElementById('lead-case-form'));
-    if (status) status.textContent = '✓ เติมช่องว่างแล้ว — ตรวจสอบก่อนบันทึก';
-    lucide.createIcons();
-  } catch (e) {
-    if (status) status.textContent = e.message || 'อ่านข้อมูลไม่ได้';
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-document.getElementById('owner-magic-fill')?.addEventListener('click', runOwnerMagicFill);
-document.getElementById('lead-magic-fill')?.addEventListener('click', runLeadMagicFill);
 function openProductEdit() {
   if (!currentProductId) return;
   const d = ownerDetails[currentProductId];
@@ -8464,6 +8834,7 @@ function openProductEdit() {
   setVal('edit-direction', d.direction);
   setVal('edit-map', d.map_url);
   setVal('edit-price', priceDigitsForInput(d.price_raw || ''));
+  setVal('edit-consult-current', priceDigitsForInput(d.price_raw || ''));
   setVal('edit-rent', priceDigitsForInput(d.rent_raw || ''));
   setVal('edit-owner-price', priceDigitsForInput(d.owner_price_raw || ''));
   setVal('edit-sales-status', d.sales_status || 'Sale');
@@ -8471,17 +8842,21 @@ function openProductEdit() {
   setVal('edit-transfer', d.transfer_fee || '');
   setVal('edit-last-contact', d.last_contact || '');
   setVal('edit-contact-summary', d.contact_summary);
-  setVal('edit-price-consult', d.price_consult);
-  setVal('edit-listing-source', d.listing_source_raw || '');
+  setVal('edit-contact-log-date', '');
+  setVal('edit-contact-log-note', '');
+  const contactApplyChk = document.getElementById('edit-contact-log-apply');
+  if (contactApplyChk) contactApplyChk.checked = true;
+  setVal('edit-price-log-new', '');
+  setVal('edit-price-log-date', '');
+  setVal('edit-price-log-note', '');
+  const applyChk = document.getElementById('edit-price-log-apply');
+  if (applyChk) applyChk.checked = true;
   setVal('edit-marketing-status', d.marketing_status || 'ลงการตลาดแล้ว');
   setVal('edit-incomplete', d.incomplete);
   const deedVal = d.has_deed_val;
   setVal('edit-has-deed', deedVal === null || deedVal === '' ? '' : String(deedVal));
   setVal('edit-cover-url', d.cover_image_url || '');
   setVal('edit-photos-link', d.photos_link || '');
-  setVal('owner-magic-paste', '');
-  const magicSt = document.getElementById('owner-magic-status');
-  if (magicSt) magicSt.textContent = '';
   const driveA = document.getElementById('edit-drive-open');
   const driveHint = document.getElementById('edit-drive-hint');
   const folderUrl = driveFolderUrl(d);
@@ -8498,6 +8873,42 @@ function openProductEdit() {
   initProductEditUnsavedGuard();
   lucide.createIcons();
 }
+
+/** ซิงค์ราคาขายหลัก ↔ ช่อง Consult + ปรับติ๊ก apply ตามวันที่ */
+function syncProductPriceFields(fromId) {
+  const main = document.getElementById('edit-price');
+  const consult = document.getElementById('edit-consult-current');
+  if (!main || !consult) return;
+  if (fromId === 'edit-price') consult.value = main.value;
+  else if (fromId === 'edit-consult-current') main.value = consult.value;
+}
+
+function todayYmd() {
+  const today = new Date();
+  return today.getFullYear() + '-'
+    + String(today.getMonth() + 1).padStart(2, '0') + '-'
+    + String(today.getDate()).padStart(2, '0');
+}
+
+function syncPriceLogApplyDefault() {
+  const dateEl = document.getElementById('edit-price-log-date');
+  const applyChk = document.getElementById('edit-price-log-apply');
+  if (!dateEl || !applyChk || !dateEl.value) return;
+  // วันที่ย้อนหลัง → ค่าเริ่มต้น = ไม่ทับราคาปัจจุบัน
+  applyChk.checked = dateEl.value >= todayYmd();
+}
+
+function syncContactLogApplyDefault() {
+  const dateEl = document.getElementById('edit-contact-log-date');
+  const applyChk = document.getElementById('edit-contact-log-apply');
+  if (!dateEl || !applyChk || !dateEl.value) return;
+  applyChk.checked = dateEl.value >= todayYmd();
+}
+
+document.getElementById('edit-price')?.addEventListener('input', () => syncProductPriceFields('edit-price'));
+document.getElementById('edit-consult-current')?.addEventListener('input', () => syncProductPriceFields('edit-consult-current'));
+document.getElementById('edit-price-log-date')?.addEventListener('change', syncPriceLogApplyDefault);
+document.getElementById('edit-contact-log-date')?.addEventListener('change', syncContactLogApplyDefault);
 function closeProductEdit(force) {
   const doClose = () => {
     unsavedGuard.endContext('product-edit');
@@ -8527,7 +8938,7 @@ function openProductDetail(id) {
   const um = d.urgency_meta || null;
   if (um && d.urgency) {
     urg.classList.remove('hidden');
-    urg.innerHTML = '<i data-lucide="' + um.icon + '" class="w-3 h-3"></i> ' + d.urgency;
+    urg.innerHTML = '<i data-lucide="' + um.icon + '" class="w-3 h-3"></i> ' + (um.label || d.urgency);
     urg.className = 'text-[10px] font-bold px-2 py-1 rounded-full shrink-0 inline-flex items-center gap-1 ' + (um.class || d.urgency_class || '');
     if (urgSection) urgSection.classList.remove('hidden');
     const urgBadge = document.getElementById('pd-urgency-badge');
@@ -8545,8 +8956,8 @@ function openProductDetail(id) {
 
   const coverImg = document.getElementById('pd-cover');
   const coverPh  = document.getElementById('pd-cover-ph');
-  if (d.cover_url) {
-    coverImg.src = d.cover_url;
+  if (d.cover_url_lg || d.cover_url) {
+    coverImg.src = d.cover_url_lg || d.cover_url;
     coverImg.classList.remove('hidden');
     coverPh.classList.add('hidden');
     coverImg.onerror = () => { coverImg.classList.add('hidden'); coverPh.classList.remove('hidden'); };
@@ -8554,13 +8965,10 @@ function openProductDetail(id) {
     coverImg.classList.add('hidden');
     coverPh.classList.remove('hidden');
   }
-  pdShowLink('pd-photos-link', d.photos_link);
-
   pdSet('pd-owner-name', d.owner_name);
   pdSetLinkOrText('pd-phone-wrap', d.phone, d.phone_tel, 'phone');
   pdSetLinkOrText('pd-line-wrap', d.line_id, d.line_url, 'message-circle');
   renderPdLinkedLeads(d.code);
-  pdSet('pd-source', d.listing_source);
   pdSet('pd-listing-date', pdFmtDate(d.listing_date));
   pdSet('pd-marketing-date', pdFmtDate(d.marketing_date));
   const deedEl = document.getElementById('pd-deed');
@@ -8575,17 +8983,8 @@ function openProductDetail(id) {
 
   pdSet('pd-last-contact', pdFmtDate(d.last_contact));
   pdSet('pd-contact-summary', d.contact_summary);
-  pdSet('pd-price-consult', d.price_consult);
   pdRenderContactHistory(d.contact_logs || []);
   pdRenderPriceHistory(d.price_logs || []);
-
-  const incWrap = document.getElementById('pd-incomplete-wrap');
-  if (d.marketing_status === 'ข้อมูลยังไม่ครบ' || d.incomplete) {
-    incWrap.classList.remove('hidden');
-    pdSet('pd-incomplete', d.incomplete || 'ยังไม่ระบุรายละเอียด');
-  } else {
-    incWrap.classList.add('hidden');
-  }
 
   const soldSec = document.getElementById('pd-sold-section');
   const showSold = d.status_th === 'ขายแล้ว' || d.sold_date || d.sold_by || d.sold_price;
@@ -8600,6 +8999,7 @@ function openProductDetail(id) {
   pdSet('pd-name-th', d.name_th);
   pdSet('pd-type', d.property_type);
   pdSet('pd-zone', d.zone);
+  pdSet('pd-remark', d.remark || d.incomplete || '');
 
   pdSet('pd-soi', d.soi);
   pdSet('pd-unit-no', d.unit_no);
@@ -8634,7 +9034,10 @@ function openProductDetail(id) {
   pdSet('pd-area-sqm', d.area_sqm);
   pdSet('pd-bed', d.bed);
   pdSet('pd-bath', d.bath);
-  pdSet('pd-maid', d.maid);
+  const cornerEl = document.getElementById('pd-corner');
+  if (cornerEl) {
+    cornerEl.textContent = d.corner_label || '-';
+  }
   pdSet('pd-parking', d.parking);
 
   pdSet('pd-price', d.price);
@@ -8644,6 +9047,7 @@ function openProductDetail(id) {
   pdSet('pd-sales-en', d.sales_status);
 
   pdShowLink('pd-map-link', d.map_url, 'pd-map-none');
+  pdShowLink('pd-drive-link', driveFolderUrl(d) || d.photos_link, 'pd-drive-none');
 
   productDetail.classList.remove('hidden');
   lucide.createIcons();
@@ -9028,32 +9432,43 @@ function navigateToOwner(ownerId) {
 }
 
 function renderLdOwnerLink(d) {
-  const wrap = document.getElementById('ld-owner-code-wrap');
   const hint = document.getElementById('ld-owner-link-hint');
   const hintText = document.getElementById('ld-owner-link-hint-text');
   const code = pdVal(d.owner_code);
-  if (!wrap) return;
+  if (!hint || !hintText) return;
   if (code && d.owner_id) {
-    wrap.innerHTML = '<button type="button" class="ld-owner-jump font-mono font-bold text-[var(--accent-text)] underline-offset-2 hover:underline inline-flex items-center gap-1" data-owner-id="' + d.owner_id + '">'
-      + '<i data-lucide="link-2" class="w-3 h-3" aria-hidden="true"></i><span>' + pdEsc(code) + '</span></button>';
-    if (hint && hintText) {
-      hintText.textContent = 'เชื่อมกับทรัพย์: ' + (d.owner_project || code);
-      hint.classList.remove('hidden');
-    }
+    hintText.innerHTML = 'เชื่อมกับทรัพย์: <button type="button" class="ld-owner-jump font-bold text-[var(--accent-text)] underline-offset-2 hover:underline" data-owner-id="' + d.owner_id + '">' + pdEsc(d.owner_project || code) + '</button>';
+    hint.classList.remove('hidden');
+    hint.querySelector('.ld-owner-jump')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      navigateToOwner(parseInt(e.currentTarget.dataset.ownerId, 10));
+    });
   } else if (code) {
-    wrap.textContent = code;
-    if (hint && hintText) {
-      hintText.textContent = 'รหัสนี้ยังไม่ตรงกับทรัพย์ในระบบ — ตรวจใน「ข้อมูลเคส › ทรัพย์ & การเสนอ」';
-      hint.classList.remove('hidden');
-    }
+    hintText.textContent = 'รหัสนี้ยังไม่ตรงกับทรัพย์ในระบบ — ตรวจใน「ข้อมูลเคส › ทรัพย์ & การเสนอ」';
+    hint.classList.remove('hidden');
   } else {
-    wrap.textContent = '-';
-    hint?.classList.add('hidden');
+    hint.classList.add('hidden');
+    hintText.textContent = '';
   }
-  wrap.querySelector('.ld-owner-jump')?.addEventListener('click', (e) => {
-    e.preventDefault();
-    navigateToOwner(parseInt(e.currentTarget.dataset.ownerId, 10));
-  });
+}
+
+function populateLeadInfoForm(d) {
+  const codeEl = document.getElementById('ld-info-code');
+  const nameEl = document.getElementById('ld-info-name');
+  const projectEl = document.getElementById('ld-info-project');
+  const ownerEl = document.getElementById('ld-info-owner-code');
+  const inboundEl = document.getElementById('ld-info-inbound');
+  if (codeEl) codeEl.value = d.code || '';
+  if (nameEl) nameEl.value = d.name || '';
+  if (projectEl) projectEl.value = d.project || '';
+  if (ownerEl) ownerEl.value = d.owner_code || '';
+  if (inboundEl) {
+    if (typeof setAppDateValue === 'function') {
+      setAppDateValue(inboundEl, d.inbound_date || '');
+    } else {
+      inboundEl.value = d.inbound_date || '';
+    }
+  }
 }
 
 function renderLdOfferAside(d) {
@@ -10276,16 +10691,16 @@ function renderLeadDetail(d) {
       ldSub.classList.add('hidden');
     }
   }
-  pdSetHtml('ld-name', leadNameHtml(d) || '-');
   updateLeadGroupUi(d);
-  pdSet('ld-project', d.project);
+  populateLeadInfoForm(d);
+  const infoForm = document.getElementById('lead-info-form');
+  if (infoForm && typeof mountAllAppDateInputs === 'function') {
+    mountAllAppDateInputs(infoForm);
+  }
   const productPrice = pdVal(d.product_price);
   renderLdOwnerLink(d);
   renderLdOfferAside(d);
   pdSetGridPair('ld-product-price-label', 'ld-product-price', productPrice);
-  const inboundFmt = pdFmtDate(d.inbound_date);
-  const inboundTxt = inboundFmt !== '-' ? inboundFmt : '';
-  pdSetGridPair('ld-inbound-aside-label', 'ld-inbound-aside', inboundTxt);
   const budgetTxt = d.budget_fmt || d.budget || '';
   pdSetGridPair('ld-budget-aside-label', 'ld-budget-aside', budgetTxt);
   const hdrBudget = document.getElementById('ld-header-budget');
@@ -10450,7 +10865,8 @@ function renderLeadDetail(d) {
   }
 
   const winSec = document.getElementById('ld-win-section');
-  if (d.is_win || d.win_date || d.win_price) {
+  // โชว์การ์ด Win เฉพาะสถานะ Win จริง — อย่าโชว์แค่เพราะมีงบ/win_price ค้าง
+  if (d.is_win) {
     winSec.classList.remove('hidden');
     const scopeMeta = d.win_close_scope_meta || { label: 'จบหลังนี้', icon: 'home' };
     const scopeEl = document.getElementById('ld-win-scope');
@@ -10631,6 +11047,37 @@ document.getElementById('ld-status-history')?.addEventListener('click', (e) => {
   deleteLeadHistoryItem(kind, itemId, currentLeadId);
 });
 
+document.getElementById('lead-info-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (ldSavingActive) return;
+  const name = (document.getElementById('ld-info-name')?.value || '').trim();
+  if (!name) {
+    alert('กรุณาระบุชื่อลูกค้า');
+    return;
+  }
+  syncAllAppDateInputs?.();
+  setLdSaving(true, 'กำลังบันทึกข้อมูล…');
+  const fd = new FormData(e.target);
+  fd.append('ajax', 'lead_save_info');
+  try {
+    const res = await fetch('dashboard.php', { method: 'POST', body: fd });
+    const data = await res.json();
+    if (data.success && data.lead) {
+      applyLeadDataUpdate(data.lead);
+      // sync รหัสทรัพย์ในฟอร์มข้อมูลเคสด้วย
+      const caseOwner = document.getElementById('ld-case-owner-code');
+      if (caseOwner) caseOwner.value = data.lead.owner_code || '';
+      showSaveToast(data.message || 'บันทึกข้อมูลแล้ว');
+    } else {
+      alert(data.message || 'บันทึกไม่สำเร็จ');
+    }
+  } catch (err) {
+    alert('เชื่อมต่อไม่สำเร็จ');
+  } finally {
+    setLdSaving(false);
+  }
+});
+
 document.getElementById('lead-case-form')?.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (ldSavingActive) return;
@@ -10712,6 +11159,7 @@ document.getElementById('product-edit-form').addEventListener('submit', async (e
   fd.append('direction', document.getElementById('edit-direction').value);
   fd.append('map_url', document.getElementById('edit-map').value);
   fd.append('price', stripNum(document.getElementById('edit-price').value));
+  fd.append('consult_current_price', stripNum(document.getElementById('edit-consult-current')?.value || ''));
   fd.append('rent', stripNum(document.getElementById('edit-rent').value));
   fd.append('owner_price', stripNum(document.getElementById('edit-owner-price').value));
   fd.append('sales_status', document.getElementById('edit-sales-status').value);
@@ -10719,8 +11167,17 @@ document.getElementById('product-edit-form').addEventListener('submit', async (e
   fd.append('transfer_fee', document.getElementById('edit-transfer').value);
   fd.append('last_contact', document.getElementById('edit-last-contact').value);
   fd.append('contact_summary', document.getElementById('edit-contact-summary').value);
-  fd.append('price_consult', document.getElementById('edit-price-consult').value);
-  fd.append('listing_source', document.getElementById('edit-listing-source').value);
+  fd.append('contact_log_date', document.getElementById('edit-contact-log-date')?.value || '');
+  fd.append('contact_log_note', document.getElementById('edit-contact-log-note')?.value || '');
+  if (document.getElementById('edit-contact-log-apply')?.checked) {
+    fd.append('contact_log_apply', '1');
+  }
+  fd.append('price_log_new', stripNum(document.getElementById('edit-price-log-new')?.value || ''));
+  fd.append('price_log_date', document.getElementById('edit-price-log-date')?.value || '');
+  fd.append('price_log_note', document.getElementById('edit-price-log-note')?.value || '');
+  if (document.getElementById('edit-price-log-apply')?.checked) {
+    fd.append('price_log_apply', '1');
+  }
   fd.append('marketing_status', document.getElementById('edit-marketing-status').value);
   fd.append('incomplete', document.getElementById('edit-incomplete').value);
   fd.append('has_deed', document.getElementById('edit-has-deed').value);

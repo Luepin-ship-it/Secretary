@@ -100,11 +100,16 @@ function lead_line_clear_draft(mysqli $conn, int $user_id): void
 
 function lead_line_prompt_text(): string
 {
-    return "📋 เพิ่ม Lead — วางข้อความดิบจากลูกค้า/โน้ตได้เลย\n"
-        . "(คัดลอกจากแชทมาวางทั้งก้อน ไม่ต้องจัดรูปแบบ)\n\n"
-        . "ตัวอย่าง:\n"
-        . "คุณนัท 089-876-5432 งบ 4-5 ล้าน สนใจเพฟ รามอินทรา\n"
-        . "กู้ได้ 80% อยากย้ายภายใน 3 เดือน\n\n"
+    return "📋 เพิ่ม Lead — คัดลอกโครงนี้แล้วเติม:\n\n"
+        . "• ชื่อ:\n"
+        . "• เบอร์:\n"
+        . "• LINE:\n"
+        . "• โครงการที่สนใจ:\n"
+        . "• รหัสทรัพย์:\n"
+        . "• งบ:\n"
+        . "• Detail:\n"
+        . "• Call/Follow/Show:\n\n"
+        . "หรือวางข้อความดิบทั้งก้อนก็ได้\n"
         . "พิมพ์「ยกเลิก」เพื่อยกเลิก";
 }
 
@@ -122,14 +127,43 @@ function lead_line_send_prompt(string $replyToken, string $text = ''): void
 function lead_line_missing_prompt(string $field): string
 {
     return $field === 'lead_name'
-        ? '👤 ชื่อลูกค้าคืออะไร?'
+        ? "👤 พิมพ์เฉพาะชื่อลูกค้า เช่น น้อง\n(อย่าวางข้อความทั้งก้อน)"
         : 'กรุณาระบุ: ' . $field;
+}
+
+/** ทำความสะอาดคำตอบชื่อจากรอบถามซ้ำ — คืน '' ถ้ายังใช้ไม่ได้ */
+function lead_line_clean_name_answer(string $answer): string
+{
+    $answer = trim($answer);
+    if ($answer === '') {
+        return '';
+    }
+    $lines = preg_split('/\R/u', $answer) ?: [];
+    $first = trim((string)($lines[0] ?? ''));
+    $first = preg_replace('/^(ชื่อลูกค้า|ชื่อ)\s*(คือ|:)?\s*/ui', '', $first) ?? $first;
+    $first = trim($first);
+    if (preg_match('/^(.*?)(?:\s*(?:[A-Za-z]{2,6}\s*[-_]?\s*\d{1,4}|budget|Detail|เข้ารหัส|รหัสทรัพย์|โครงการ))/ui', $first, $m)) {
+        $cand = trim($m[1], " \t-–—·.");
+        if ($cand !== '') {
+            $first = $cand;
+        }
+    }
+    if ($first === '') {
+        return '';
+    }
+    if (mb_strlen($first, 'UTF-8') > 40) {
+        return '';
+    }
+    if (preg_match('/[A-Za-z]{2,6}\s*[-_]?\s*\d{1,4}|budget\s*[\d,]|Detail\s*:|เข้ารหัสทรัพย์/ui', $first)) {
+        return '';
+    }
+    return $first;
 }
 
 function lead_line_apply_missing(array $data, string $field, string $answer): array
 {
     if ($field === 'lead_name') {
-        $data['lead_name'] = trim($answer);
+        $data['lead_name'] = lead_line_clean_name_answer($answer);
     }
     return $data;
 }
@@ -141,6 +175,15 @@ function lead_line_confirm_flex(array $data): array
     $phone = trim($data['phone'] ?? '') ?: '-';
     $budget = trim($data['budget'] ?? '') ?: '-';
     $project = trim($data['project'] ?? '') ?: '-';
+    $owner = trim($data['owner_code'] ?? '') ?: '-';
+    $detail = trim($data['requirement'] ?? '') ?: '';
+    if ($detail === '') {
+        $detail = trim($data['current_update'] ?? '');
+    }
+    if (mb_strlen($detail, 'UTF-8') > 80) {
+        $detail = mb_substr($detail, 0, 80, 'UTF-8') . '…';
+    }
+    $contactDate = trim($data['contact_date'] ?? '') ?: date('Y-m-d');
     $potential = trim($data['potential'] ?? '') ?: 'B';
     $status = lead_line_normalize_status($data['status'] ?? 'Call');
 
@@ -148,12 +191,17 @@ function lead_line_confirm_flex(array $data): array
         flex_theme_text('ตรวจสอบก่อนบันทึก Lead', 'md', 'green_dark', 'none', true),
         ['type' => 'separator', 'margin' => 'md', 'color' => $c['border']],
         flex_theme_text($name, 'lg', 'dark', 'none', true),
-        flex_theme_text($phone, 'sm', 'muted'),
+        flex_theme_text('เบอร์: ' . $phone, 'sm', 'muted'),
         flex_theme_text('งบ: ' . $budget, 'sm', 'text'),
         flex_theme_text('สนใจ: ' . $project, 'sm', 'text'),
-        flex_theme_text('Potential ' . $potential . ' · Stage ' . $status, 'sm', 'text'),
-        flex_theme_text('กด ✅ บันทึก หรือยกเลิก', 'xs', 'disabled', 'md'),
+        flex_theme_text('รหัสทรัพย์: ' . $owner, 'sm', 'text'),
     ];
+    if ($detail !== '') {
+        $body[] = flex_theme_text('Detail: ' . $detail, 'sm', 'text');
+    }
+    $body[] = flex_theme_text('วันที่: ' . $contactDate, 'sm', 'text');
+    $body[] = flex_theme_text('Potential ' . $potential . ' · Stage ' . $status, 'sm', 'text');
+    $body[] = flex_theme_text('กด ✅ บันทึก หรือยกเลิก', 'xs', 'disabled', 'md');
 
     return [
         'type' => 'flex',
@@ -218,14 +266,20 @@ function lead_line_parse_markdown(string $text): array
         'target_date' => mdf_pick($fields, ['timeline']),
         'potential' => mdf_pick($fields, ['potential']),
         'project' => mdf_pick($fields, ['โครงการที่สนใจ', 'โครงการ']),
-        'owner_code' => mdf_pick($fields, ['รหัสทรัพย์']),
+        'owner_code' => mdf_pick($fields, ['รหัสทรัพย์', 'listing code', 'listing']),
         'current_update' => mdf_pick($fields, ['แผนอัปเดต']),
         'next_plan_date' => mdf_pick($fields, ['วันที่แผนต่อไป']),
         'next_plan_action' => mdf_pick($fields, ['แผนถัดไป']),
-        'status' => mdf_pick($fields, ['stage', 'สถานะ']),
+        'status' => mdf_pick($fields, ['call/follow/show', 'stage', 'สถานะ']),
         'photos_link' => mdf_pick($fields, ['ลิงก์รูป']),
-        'requirement' => mdf_pick($fields, ['requirement']),
+        'requirement' => mdf_pick($fields, ['detail', 'details', 'requirement']),
     ];
+    if ($data['status'] !== '' && preg_match('/^(yes|y|no|n|ผ่าน|1|0)$/ui', $data['status'])) {
+        $data['status'] = '';
+    }
+    if ($data['status'] !== '' && preg_match('/\b(call|follow|appointment|app\.?|show|nego|win)\b/ui', $data['status'], $sm)) {
+        $data['status'] = $sm[1];
+    }
     if ($data['owner_code'] !== '') {
         require_once __DIR__ . '/tan_workbook_import.php';
         $data['owner_code'] = TanWorkbookImport::normalizeListingCode($data['owner_code']);
@@ -412,6 +466,14 @@ function lead_line_handle_text(mysqli $conn, array $user, string $text, string $
     if ($step === 'await_missing') {
         $field = (string)($draft['pending_field'] ?? 'lead_name');
         $parsed = lead_line_apply_missing($parsed, $field, $text);
+        if ($field === 'lead_name' && trim((string)($parsed['lead_name'] ?? '')) === '') {
+            lead_line_store_draft($conn, $uid, 'await_missing', $parsed, $key, 'lead_name');
+            lead_line_send_prompt(
+                $replyToken,
+                "อ่านชื่อไม่ชัด — พิมพ์เฉพาะชื่อลูกค้า เช่น น้อง\n\nพิมพ์「ยกเลิก」เพื่อยกเลิก"
+            );
+            return true;
+        }
         lead_line_process_parsed($conn, $user, $replyToken, $parsed);
         return true;
     }

@@ -9,10 +9,17 @@ require_once __DIR__ . '/lead_code.php';
  */
 class TanWorkbookImport
 {
-    public const CODE_RE = '/^(TAN|NING|DIT|AMPK|FEW)(\d{1,4})(\s*\([^)]+\))?$/i';
+    /**
+     * รหัสทรัพย์ทั่วไป: PREFIX 2–6 ตัวอักษร + เลข 1–4 หลัก
+     * เช่น TAN617, BEAM505, DIT009, FEW112, AMPK033
+     */
+    public const LISTING_CODE_RE = '/^([A-Za-z]{2,6})(\d{1,4})(\s*\([^)]+\))?$/i';
 
-    /** รหัสทรัพย์/Listing (Lead รองรับ PINP, NAME, TPM ด้วย) */
-    public const LISTING_CODE_RE = '/^(TAN|NING|DIT|AMPK|FEW|PINP|NAME|TPM)(\d{1,4})(\s*\([^)]+\))?$/i';
+    /** ใช้ตอนคัดชื่อ Owner ไม่ให้กินรหัสทรัพย์ — รูปแบบเดียวกับ LISTING_CODE_RE */
+    public const CODE_RE = '/^([A-Za-z]{2,6})(\d{1,4})(\s*\([^)]+\))?$/i';
+
+    /** จับรหัสในข้อความอิสระ */
+    public const LISTING_CODE_IN_TEXT_RE = '/\b([A-Za-z]{2,6})\s*[-_]?\s*(\d{1,4})\b/';
 
     public static function normalizeCode(string $raw): string
     {
@@ -22,10 +29,45 @@ class TanWorkbookImport
     public static function normalizeListingCode(string $raw): string
     {
         $raw = trim($raw);
+        // ตัดช่องว่างกลางก่อนจับ เช่น "BEAM 505" / "DIT-009"
+        $compact = preg_replace('/\s+/u', '', $raw) ?? $raw;
+        $compact = str_replace(['_', '-'], '', $compact);
+        if (preg_match(self::LISTING_CODE_RE, $compact, $m)) {
+            return strtoupper($m[1]) . $m[2];
+        }
         if (preg_match(self::LISTING_CODE_RE, $raw, $m)) {
             return strtoupper($m[1]) . $m[2];
         }
         return '';
+    }
+
+    /** ดึงรหัสทรัพย์แรกจากข้อความดิบ (Listing Code: … หรือ PREFIX+เลข) */
+    public static function extractListingCodeFromText(string $text): string
+    {
+        $text = trim($text);
+        if ($text === '') {
+            return '';
+        }
+        if (preg_match('/(?:Listing\s*Code|รหัสทรัพย์|code(?:\s*list(?:ing)?)?)\s*[:：]?\s*([A-Za-z]{2,6}\s*[-_]?\s*\d{1,4})/ui', $text, $m)) {
+            $norm = self::normalizeListingCode($m[1]);
+            if ($norm !== '') {
+                return $norm;
+            }
+        }
+        if (preg_match(self::LISTING_CODE_IN_TEXT_RE, $text, $m)) {
+            return self::normalizeListingCode($m[1] . $m[2]);
+        }
+        return '';
+    }
+
+    /** ส่วน PREFIX จากรหัสที่ normalize แล้ว */
+    public static function listingCodePrefix(string $code): string
+    {
+        $norm = self::normalizeListingCode($code);
+        if ($norm === '' || !preg_match(self::LISTING_CODE_RE, $norm, $m)) {
+            return '';
+        }
+        return strtoupper($m[1]);
     }
 
     public static function excelDate(?string $serial): ?string
