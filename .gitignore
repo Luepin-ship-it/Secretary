@@ -1,4 +1,10 @@
-config.local.php
+﻿config.local.php
 line_webhook_debug.log
 tools/_tmp_*.php
 .chrome-test/
+cache/covers/
+uploads/
+backups/
+.codex_screenshots/
+.codex_spreadsheet_build/
+*.log

@@ -14,6 +14,10 @@ class LeadCsvImport
     private array $col = [];
     /** @var array<string, int> stage => column index */
     private array $pipeCol = [];
+    /** @var array<int, int> round => note column index (ติดต่อ 1..) */
+    private array $contactNoteCol = [];
+    /** @var array<int, int> round => date column index (วันที่ติดต่อ 1..) */
+    private array $contactDateCol = [];
 
     /** ลบ single quote ทุกตัวในเซลล์ */
     public static function stripQuotes(string $value): string
@@ -24,6 +28,16 @@ class LeadCsvImport
     public static function sanitizeCell(?string $value): string
     {
         return self::stripQuotes(trim((string)$value));
+    }
+
+    /** ค่าว่าง / ขีดอย่างเดียว → '' */
+    public static function blankish(?string $value): string
+    {
+        $v = self::sanitizeCell($value);
+        if ($v === '' || $v === '-' || $v === '—' || $v === '–' || strcasecmp($v, 'n/a') === 0) {
+            return '';
+        }
+        return $v;
     }
 
     /**
@@ -92,9 +106,15 @@ class LeadCsvImport
             'owner_code' => ['listing code', 'listingcode'],
             'gender' => ['gender', 'เพศ'],
             'nationality' => ['ชาติ', 'nationality'],
+            // ชีทมาตรฐาน: "Pain Point" = สถานะเจอ pain หรือยัง
             'pain_point_found' => ['pain point'],
+            // ชีท follow-up: "Painpoint" (ติดกัน) = ข้อความ pain จริง
+            'pain_point' => ['painpoint'],
             'potential' => ['potential'],
             'budget' => ['budget'],
+            'financials' => ['financials', 'financial'],
+            'background' => ['background'],
+            'requirement' => ['details', 'detail', 'requirement', 'ความต้องการ'],
             'revenue' => ['revenue'],
             'win_date' => ['closing date', 'closingdate'],
             'units_sent' => ['unit sent', 'unitsent'],
@@ -122,6 +142,15 @@ class LeadCsvImport
         foreach ($headers as $i => $raw) {
             $h = lead_sheet_normalize_header($raw);
             if ($h === '' || $h === '*') {
+                continue;
+            }
+            // ประวัติติดต่อรอบ N + วันที่
+            if (preg_match('/^ติดต่อ\s*(\d+)$/u', $h, $m)) {
+                $this->contactNoteCol[(int)$m[1]] = $i;
+                continue;
+            }
+            if (preg_match('/^วันที่ติดต่อ\s*(\d+)$/u', $h, $m)) {
+                $this->contactDateCol[(int)$m[1]] = $i;
                 continue;
             }
             if ($h === 'status') {
@@ -206,9 +235,13 @@ class LeadCsvImport
             'phone' => $phoneRaw,
             'line_id' => $lineRaw,
         ]);
+        // เก็บ/แสดงเป็น xxx-xxx-xxxx (เช่น 089-424-4445)
+        $phoneFormatted = $contacts['phone'] !== ''
+            ? format_phone_display($contacts['phone'])
+            : '';
 
-        if ($name === '' && $contacts['phone'] !== '') {
-            $digits = preg_replace('/\D/', '', $contacts['phone']);
+        if ($name === '' && $phoneFormatted !== '') {
+            $digits = preg_replace('/\D/', '', $phoneFormatted);
             $name = 'ลูกค้า ' . (strlen($digits) >= 4 ? substr($digits, -4) : $digits);
         }
         if ($name === '' && $owner !== '') {
@@ -228,8 +261,17 @@ class LeadCsvImport
         $sheetStatus = $this->get($row, 'sheet_status');
         $status = lead_sheet_status_to_crm($sheetStatus);
 
-        $budget = $this->get($row, 'budget');
+        $financials = self::blankish($this->get($row, 'financials'));
+        $budget = self::blankish($this->get($row, 'budget'));
+        if ($budget === '' && $financials !== '') {
+            $budget = $financials;
+        }
         $revenue = lead_sheet_compute_revenue($budget, $this->get($row, 'revenue'));
+
+        $background = self::blankish($this->get($row, 'background'));
+        $requirement = self::blankish($this->get($row, 'requirement'));
+        $painPoint = self::blankish($this->get($row, 'pain_point'));
+        $painPointFound = self::blankish($this->get($row, 'pain_point_found'));
 
         $winDate = self::parseDate($this->get($row, 'win_date'));
         if ($winDate === null && strtoupper($sheetStatus) === 'WIN') {
@@ -253,18 +295,25 @@ class LeadCsvImport
         }
         $status = TanWorkbookImport::normalizeLeadStatus($status);
 
+        $contactLogs = $this->buildContactLogs($row, $contactDate);
+        $currentUpdate = '';
+        if ($contactLogs) {
+            $latest = $contactLogs[count($contactLogs) - 1];
+            $currentUpdate = $latest['note'];
+        }
+
         $intentRaw = $this->get($row, 'intent_buy_rent');
         $intentBuyRent = '';
         if (in_array(strtolower($intentRaw), ['buy', 'rent'], true)) {
             $intentBuyRent = ucfirst(strtolower($intentRaw));
         }
 
-        $code = lead_import_make_code($owner, $contacts['phone']);
+        $code = lead_import_make_code($owner, $phoneFormatted !== '' ? $phoneFormatted : $contacts['phone']);
 
         return [
             'lead_code' => $code,
             'lead_name' => $name,
-            'phone' => $contacts['phone'],
+            'phone' => $phoneFormatted,
             'line_id' => $contacts['line_id'],
             'owner_code' => $owner,
             'project' => $project,
@@ -272,11 +321,17 @@ class LeadCsvImport
             'potential' => $potential,
             'status' => $status,
             'sheet_status' => $sheetStatus,
-            'pain_point_found' => $this->get($row, 'pain_point_found'),
+            'pain_point_found' => $painPointFound,
+            'pain_point' => $painPoint,
+            'background' => $background,
+            'requirement' => $requirement,
+            'financials' => $financials,
+            'current_update' => $currentUpdate,
             'budget' => $budget,
             'revenue' => $revenue,
             'win_date' => $winDate,
-            'win_price' => $budget,
+            // ราคาปิดเฉพาะตอน Win จริง — ห้ามเอางบลูกค้าไปยัดเป็น win_price
+            'win_price' => ($status === 'Win') ? $budget : '',
             'units_sent' => $unitsSent,
             'gender' => $this->get($row, 'gender'),
             'nationality' => $this->get($row, 'nationality'),
@@ -297,8 +352,46 @@ class LeadCsvImport
             'close_project' => $this->get($row, 'close_project'),
             'close_owner_code' => TanWorkbookImport::normalizeListingCode($this->get($row, 'close_owner_code')),
             'stage_events' => $stageEvents,
+            'contact_logs' => $contactLogs,
             '_source_row' => $rowNum,
         ];
+    }
+
+    /**
+     * อ่านคอลัมน์ ติดต่อ N + วันที่ติดต่อ N → เรียงตามรอบ
+     * @return array<int, array{round:int, note:string, date:?string}>
+     */
+    private function buildContactLogs(array $row, ?string $fallbackDate): array
+    {
+        $rounds = array_unique(array_merge(
+            array_keys($this->contactNoteCol),
+            array_keys($this->contactDateCol)
+        ));
+        sort($rounds, SORT_NUMERIC);
+
+        $logs = [];
+        foreach ($rounds as $n) {
+            $note = '';
+            if (isset($this->contactNoteCol[$n])) {
+                $note = self::blankish($row[$this->contactNoteCol[$n]] ?? '');
+            }
+            if ($note === '') {
+                continue;
+            }
+            $date = null;
+            if (isset($this->contactDateCol[$n])) {
+                $date = self::parseDate(self::sanitizeCell($row[$this->contactDateCol[$n]] ?? ''));
+            }
+            if ($date === null) {
+                $date = $fallbackDate;
+            }
+            $logs[] = [
+                'round' => (int)$n,
+                'note' => $note,
+                'date' => $date,
+            ];
+        }
+        return $logs;
     }
 
     public static function parseDate(string $raw): ?string

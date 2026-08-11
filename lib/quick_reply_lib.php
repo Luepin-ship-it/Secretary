@@ -158,6 +158,7 @@ function quick_reply_lead_sub(): array
         'items' => [
             qr_postback_item('สรุปตัวเลข', 'lead_stats', ['scope' => 'month']),
             qr_postback_item('เพิ่ม Lead', 'lead_add'),
+            qr_postback_item('อัพเดต Lead', 'lead_update'),
             qr_postback_item('แจ้ง reserve/close/win', 'lead_deal'),
             qr_postback_item('Menu', 'menu', [], 'back'),
         ],
@@ -243,7 +244,7 @@ function quick_reply_project_prompt(): string
 
 function quick_reply_lead_prompt(): string
 {
-    return "Lead (▸)\n· สรุปตัวเลข · เพิ่ม Lead · แจ้ง reserve/close/win\n← Menu = กลับเมนูหลัก";
+    return "Lead (▸)\n· สรุปตัวเลข · เพิ่ม Lead · อัพเดต Lead · แจ้ง reserve/close/win\n← Menu = กลับเมนูหลัก";
 }
 
 function quick_reply_task_prompt(): string
@@ -945,6 +946,10 @@ function quick_reply_dispatch(mysqli $conn, array $user, string $cmd, array $par
             lead_line_start_add($conn, $user, $replyToken);
             return true;
 
+        case 'lead_update':
+            lead_line_start_update($conn, $user, $replyToken);
+            return true;
+
         case 'lead_deal':
             quick_reply_send($replyToken, [[
                 'type' => 'text',
@@ -1063,6 +1068,7 @@ function quick_reply_text_commands(): array
         'เลขที่บ้าน/โลเคชั่น' => 'listing',
         'เพิ่ม Project' => 'project_add',
         'เพิ่ม Lead' => 'lead_add',
+        'อัพเดต Lead' => 'lead_update',
         'แจ้ง reserve/close/win' => 'lead_deal',
         'สรุปงาน' => 'tasks_list',
         'ดูงานทั้งหมด' => 'tasks_list',

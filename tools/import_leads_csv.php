@@ -58,7 +58,27 @@ if ($leads) {
     echo "Sample leads:\n";
     foreach (array_slice($leads, 0, 3, true) as $l) {
         $ev = count($l['stage_events'] ?? []);
-        echo "  {$l['lead_code']} | {$l['lead_name']} | {$l['status']} | {$l['owner_code']} | line={$l['line_id']} | events=$ev\n";
+        $cl = count($l['contact_logs'] ?? []);
+        echo "  {$l['lead_code']} | {$l['lead_name']} | {$l['status']} | {$l['owner_code']} | line={$l['line_id']} | events=$ev | contacts=$cl\n";
+        if (!empty($l['contact_logs'])) {
+            foreach ($l['contact_logs'] as $clog) {
+                $note = $clog['note'];
+                if (mb_strlen($note) > 80) {
+                    $note = mb_substr($note, 0, 80) . '…';
+                }
+                echo "      #{$clog['round']} {$clog['date']}: $note\n";
+            }
+        }
+        if (($l['background'] ?? '') !== '') {
+            $bg = $l['background'];
+            if (mb_strlen($bg) > 80) {
+                $bg = mb_substr($bg, 0, 80) . '…';
+            }
+            echo "      bg: $bg\n";
+        }
+        if (($l['budget'] ?? '') !== '') {
+            echo "      budget/financial: {$l['budget']}\n";
+        }
     }
     echo "\n";
 }
@@ -111,6 +131,7 @@ $insertLead = $pdo->prepare('INSERT INTO leads (
     user_id, lead_code, lead_name_enc, project_enc, phone_enc, line_id_enc, budget_enc,
     potential, contact_date, status, owner_code, win_date, win_price_enc,
     gender_enc, nationality_enc, sheet_status, pain_point_found,
+    pain_point_enc, background_enc, requirement_enc, financials_enc, current_update_enc,
     revenue_enc, units_sent, source_enc, contact_by_enc,
     intent_buy_rent, unit_type_enc, listing_type_enc, is_agent,
     agent_client_name_enc, agent_client_phone_last4_enc,
@@ -120,6 +141,7 @@ $insertLead = $pdo->prepare('INSERT INTO leads (
     :user_id, :lead_code, :lead_name_enc, :project_enc, :phone_enc, :line_id_enc, :budget_enc,
     :potential, :contact_date, :status, :owner_code, :win_date, :win_price_enc,
     :gender_enc, :nationality_enc, :sheet_status, :pain_point_found,
+    :pain_point_enc, :background_enc, :requirement_enc, :financials_enc, :current_update_enc,
     :revenue_enc, :units_sent, :source_enc, :contact_by_enc,
     :intent_buy_rent, :unit_type_enc, :listing_type_enc, :is_agent,
     :agent_client_name_enc, :agent_client_phone_last4_enc,
@@ -134,6 +156,9 @@ $updateLead = $pdo->prepare('UPDATE leads SET
     win_date = :win_date, win_price_enc = :win_price_enc,
     gender_enc = :gender_enc, nationality_enc = :nationality_enc,
     sheet_status = :sheet_status, pain_point_found = :pain_point_found,
+    pain_point_enc = :pain_point_enc, background_enc = :background_enc,
+    requirement_enc = :requirement_enc, financials_enc = :financials_enc,
+    current_update_enc = :current_update_enc,
     revenue_enc = :revenue_enc, units_sent = :units_sent, source_enc = :source_enc,
     contact_by_enc = :contact_by_enc, intent_buy_rent = :intent_buy_rent,
     unit_type_enc = :unit_type_enc, listing_type_enc = :listing_type_enc, is_agent = :is_agent,
@@ -148,17 +173,22 @@ $updateLead = $pdo->prepare('UPDATE leads SET
 $deleteEvents = $pdo->prepare('DELETE FROM lead_stage_events WHERE user_id = :uid AND lead_id = :lid');
 $insertEvent = $pdo->prepare('INSERT INTO lead_stage_events (user_id, lead_id, stage, outcome, note_enc, event_date)
     VALUES (:uid, :lid, :stage, :outcome, :note, :edate)');
+$deleteStatusLogs = $pdo->prepare('DELETE FROM lead_status_logs WHERE user_id = :uid AND lead_id = :lid');
+$insertStatusLog = $pdo->prepare('INSERT INTO lead_status_logs (lead_id, user_id, status, note_enc, log_date)
+    VALUES (:lid, :uid, :status, :note, :ldate)');
 
 echo "=== Import leads: {$user['user_name']} (user_id=$userId) via PDO ===\n";
 
 $leadUpsert = 0;
 $eventsWritten = 0;
+$contactLogsWritten = 0;
 $emptyNote = '';
 
 $pdo->beginTransaction();
 try {
     foreach ($leads as $l) {
         $code = $l['lead_code'];
+        $status = TanWorkbookImport::normalizeLeadStatus($l['status'] ?? 'Call');
 
         $params = [
             ':lead_name_enc' => encrypt_data($l['lead_name'], $key),
@@ -168,7 +198,7 @@ try {
             ':budget_enc' => csv_import_enc($l['budget'] ?? '', $key),
             ':potential' => in_array($l['potential'] ?? '', ['A', 'B', 'C'], true) ? $l['potential'] : null,
             ':contact_date' => $l['contact_date'] ?: null,
-            ':status' => TanWorkbookImport::normalizeLeadStatus($l['status'] ?? 'Call'),
+            ':status' => $status,
             ':owner_code' => $l['owner_code'] ?? '',
             ':win_date' => $l['win_date'],
             ':win_price_enc' => csv_import_enc($l['win_price'] ?? '', $key),
@@ -176,6 +206,11 @@ try {
             ':nationality_enc' => csv_import_enc($l['nationality'] ?? '', $key),
             ':sheet_status' => LeadCsvImport::stripQuotes($l['sheet_status'] ?? ''),
             ':pain_point_found' => LeadCsvImport::stripQuotes($l['pain_point_found'] ?? ''),
+            ':pain_point_enc' => csv_import_enc($l['pain_point'] ?? '', $key),
+            ':background_enc' => csv_import_enc($l['background'] ?? '', $key),
+            ':requirement_enc' => csv_import_enc($l['requirement'] ?? '', $key),
+            ':financials_enc' => csv_import_enc($l['financials'] ?? '', $key),
+            ':current_update_enc' => csv_import_enc($l['current_update'] ?? '', $key),
             ':revenue_enc' => csv_import_enc($l['revenue'] ?? '', $key),
             ':units_sent' => $l['units_sent'] !== null ? (int)$l['units_sent'] : null,
             ':source_enc' => csv_import_enc($l['source'] ?? '', $key),
@@ -226,6 +261,29 @@ try {
                 $eventsWritten++;
             }
         }
+
+        $contactLogs = $l['contact_logs'] ?? [];
+        if ($contactLogs && $leadId > 0) {
+            $deleteStatusLogs->execute([':uid' => $userId, ':lid' => $leadId]);
+            foreach ($contactLogs as $clog) {
+                $note = trim((string)($clog['note'] ?? ''));
+                if ($note === '') {
+                    continue;
+                }
+                $ldate = $clog['date'] ?? $l['contact_date'] ?? date('Y-m-d');
+                if (!$ldate) {
+                    $ldate = date('Y-m-d');
+                }
+                $insertStatusLog->execute([
+                    ':lid' => $leadId,
+                    ':uid' => $userId,
+                    ':status' => $status,
+                    ':note' => encrypt_data($note, $key),
+                    ':ldate' => $ldate,
+                ]);
+                $contactLogsWritten++;
+            }
+        }
     }
     $pdo->commit();
 } catch (Throwable $e) {
@@ -236,6 +294,7 @@ try {
 
 echo "Imported leads: $leadUpsert\n";
 echo "Stage events written: $eventsWritten\n";
+echo "Contact history logs written: $contactLogsWritten\n";
 $synced = lead_customer_group_backfill_user($conn, $userId, $key);
 echo "Customer group rows synced: $synced\n";
 echo "OK\n";

@@ -1905,7 +1905,17 @@ function lead_pain_point_display(array $l, string $key): string
 function dashboard_owner_lookup(mysqli $conn, int $user_id, string $key): array
 {
     $lookup = [];
-    $stmt = $conn->prepare('SELECT id, code_list, project_enc, project_name_en_enc, project_name_th_enc FROM owners WHERE user_id = ?');
+    $stmt = $conn->prepare(
+        'SELECT id, code_list, project_enc, project_name_en_enc, project_name_th_enc,
+                cover_image_url, photos_link_enc
+         FROM owners WHERE user_id = ?'
+    );
+    if (!$stmt) {
+        $stmt = $conn->prepare('SELECT id, code_list, project_enc, project_name_en_enc, project_name_th_enc FROM owners WHERE user_id = ?');
+    }
+    if (!$stmt) {
+        return [];
+    }
     $stmt->bind_param('i', $user_id);
     $stmt->execute();
     $res = $stmt->get_result();
@@ -1914,9 +1924,20 @@ function dashboard_owner_lookup(mysqli $conn, int $user_id, string $key): array
         if ($code === '') {
             continue;
         }
+        $cover_raw = trim((string)($o['cover_image_url'] ?? ''));
+        $photos_raw = '';
+        if (array_key_exists('photos_link_enc', $o)) {
+            $photos_raw = dec($o['photos_link_enc'] ?? '', $key);
+        }
+        if ($cover_raw === '' && $photos_raw !== '') {
+            $cover_raw = $photos_raw;
+        }
         $lookup[$code] = [
-            'id'      => (int)$o['id'],
+            'id' => (int)$o['id'],
             'project' => map_project_label($o, $key),
+            'cover_url' => $cover_raw !== '' ? gdrive_cover_url($cover_raw, 'w240') : '',
+            'cover_url_lg' => $cover_raw !== '' ? gdrive_cover_url($cover_raw, 'w800') : '',
+            'photos_link' => $photos_raw,
         ];
     }
     $stmt->close();
@@ -1969,10 +1990,16 @@ function lead_display_row($l, $key, $status_logs = [], $owner_prices = [], $stag
     $owner_id = null;
     $owner_linked = false;
     $owner_project = '';
+    $listing_cover_url = '';
+    $listing_cover_url_lg = '';
+    $listing_photos_link = '';
     if ($owner_code !== '' && isset($owner_lookup[$owner_code])) {
         $owner_id = (int)$owner_lookup[$owner_code]['id'];
         $owner_linked = true;
         $owner_project = $owner_lookup[$owner_code]['project'] ?? '';
+        $listing_cover_url = (string)($owner_lookup[$owner_code]['cover_url'] ?? '');
+        $listing_cover_url_lg = (string)($owner_lookup[$owner_code]['cover_url_lg'] ?? '');
+        $listing_photos_link = (string)($owner_lookup[$owner_code]['photos_link'] ?? '');
     }
     $product_price = '';
     if ($owner_code !== '' && isset($owner_prices[$owner_code])) {
@@ -2029,6 +2056,9 @@ function lead_display_row($l, $key, $status_logs = [], $owner_prices = [], $stag
         'owner_id'        => $owner_id,
         'owner_linked'    => $owner_linked,
         'owner_project'   => $owner_project,
+        'listing_cover_url' => $listing_cover_url_lg !== '' ? $listing_cover_url_lg : $listing_cover_url,
+        'listing_cover_url_sm' => $listing_cover_url,
+        'listing_photos_link' => $listing_photos_link,
         'budget'          => dec($l['budget_enc'], $key),
         'budget_fmt'      => fmt_price_full(dec($l['budget_enc'], $key)),
         'product_price'   => $product_price,
@@ -2746,6 +2776,16 @@ function potential_class($p) {
     .app-select-wrap--compact {
       flex: 1 1 7rem;
       min-width: 7rem;
+    }
+    #product-filters .app-select-wrap--compact {
+      flex: 1 1 0;
+      min-width: 0;
+    }
+    #product-filters .app-select-trigger {
+      padding: 0.375rem 0.5rem;
+      font-size: 0.6875rem;
+      border-radius: 0.625rem;
+      gap: 0.25rem;
     }
     .app-select-wrap--sort { flex: 1 1 9rem; min-width: 9rem; }
     .app-select-trigger {
@@ -4267,9 +4307,9 @@ function potential_class($p) {
       </div>
     </div>
 
-    <!-- ตัวกรองแบบ dropdown -->
-    <div class="flex flex-col sm:flex-row gap-2 sm:items-stretch">
-      <div class="grid grid-cols-2 lg:grid-cols-5 gap-2 flex-1 min-w-0">
+    <!-- ตัวกรอง: แถวบน 2 · แถวล่าง 3 + ล้างค่า -->
+    <div id="product-filters" class="space-y-1.5">
+      <div class="grid grid-cols-2 gap-1.5">
         <select id="product-filter-grade" class="app-select app-select--compact w-full"
                 aria-label="กรองความรีบ" onchange="applyProductFilters()">
           <option value="" selected>ความรีบ: ทั้งหมด</option>
@@ -4287,33 +4327,37 @@ function potential_class($p) {
           <option value="office">อาคารสำนักงาน</option>
           <option value="factory">โรงงาน</option>
         </select>
-        <select id="product-filter-mkt" class="app-select app-select--compact w-full"
-                aria-label="กรองลงการตลาด" onchange="applyProductFilters()">
-          <option value="" selected>การตลาด: ทั้งหมด</option>
-          <option value="listed">ลงแล้ว</option>
-          <option value="unlisted">ยังไม่ลง</option>
-        </select>
-        <select id="product-filter-data" class="app-select app-select--compact w-full"
-                aria-label="กรองความครบของข้อมูล" onchange="applyProductFilters()">
-          <option value="" selected>ข้อมูล: ทั้งหมด</option>
-          <option value="complete">ข้อมูลครบ</option>
-          <option value="incomplete">ข้อมูลไม่ครบ</option>
-        </select>
-        <select id="product-filter-sales" class="app-select app-select--compact w-full"
-                aria-label="กรองสถานะขาย" onchange="applyProductFilters()">
-          <option value="active" selected>สถานะ: ใช้งานอยู่</option>
-          <option value="">สถานะ: ทั้งหมด</option>
-          <option value="sold">สถานะ: Sold</option>
-          <option value="cancel">สถานะ: Cancel</option>
-        </select>
       </div>
-      <button type="button" id="product-filters-clear"
-              class="shrink-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--card)] text-xs font-bold text-[var(--muted)] active:scale-95 transition whitespace-nowrap"
-              aria-label="ล้างค่าตัวกรองและคำค้นหา"
-              onclick="clearProductFilters()">
-        <i data-lucide="rotate-ccw" class="w-3.5 h-3.5" aria-hidden="true"></i>
-        ล้างค่า
-      </button>
+      <div class="flex items-end gap-1.5">
+        <div class="grid grid-cols-3 gap-1.5 flex-1 min-w-0">
+          <select id="product-filter-mkt" class="app-select app-select--compact w-full"
+                  aria-label="กรองลงการตลาด" onchange="applyProductFilters()">
+            <option value="" selected>การตลาด: ทั้งหมด</option>
+            <option value="listed">ลงแล้ว</option>
+            <option value="unlisted">ยังไม่ลง</option>
+          </select>
+          <select id="product-filter-data" class="app-select app-select--compact w-full"
+                  aria-label="กรองความครบของข้อมูล" onchange="applyProductFilters()">
+            <option value="" selected>ข้อมูล: ทั้งหมด</option>
+            <option value="complete">ข้อมูลครบ</option>
+            <option value="incomplete">ข้อมูลไม่ครบ</option>
+          </select>
+          <select id="product-filter-sales" class="app-select app-select--compact w-full"
+                  aria-label="กรองสถานะขาย" onchange="applyProductFilters()">
+            <option value="active" selected>สถานะ: ใช้งานอยู่</option>
+            <option value="">สถานะ: ทั้งหมด</option>
+            <option value="sold">สถานะ: Sold</option>
+            <option value="cancel">สถานะ: Cancel</option>
+          </select>
+        </div>
+        <button type="button" id="product-filters-clear"
+                class="shrink-0 inline-flex items-center gap-1 px-0.5 py-1 mb-0.5 text-[11px] font-medium text-[var(--faint)] hover:text-[var(--muted)] underline-offset-2 hover:underline transition whitespace-nowrap"
+                aria-label="ล้างค่าตัวกรองและคำค้นหา"
+                onclick="clearProductFilters()">
+          <i data-lucide="rotate-ccw" class="w-3 h-3" aria-hidden="true"></i>
+          ล้างค่า
+        </button>
+      </div>
     </div>
 
     <?php if (count($owners) === 0): ?>
@@ -5980,18 +6024,19 @@ function potential_class($p) {
       <div class="infowin-aside space-y-4">
       <section>
         <h3 class="text-[11px] font-bold text-[var(--muted)] mb-2 flex items-center gap-1.5">
-          <i data-lucide="images" class="w-3.5 h-3.5"></i> รูปแชท / ทรัพย์ที่ลูกค้าสนใจ
+          <i data-lucide="image" class="w-3.5 h-3.5"></i> รูปปก Listing ที่สนใจ
         </h3>
         <div id="ld-cover-wrap" class="infowin-cover-desktop rounded-xl overflow-hidden bg-[var(--surface)] border border-[var(--border)] aspect-video flex items-center justify-center mb-2">
           <img id="ld-cover" src="" alt="" class="w-full h-full object-cover hidden">
-          <div id="ld-cover-ph" class="flex flex-col items-center text-[var(--faint)] py-8">
-            <i data-lucide="message-square" class="w-10 h-10 mb-2"></i>
-            <span class="text-xs">ยังไม่มีรูปแชท</span>
+          <div id="ld-cover-ph" class="flex flex-col items-center text-[var(--faint)] py-8 px-4 text-center">
+            <i data-lucide="home" class="w-10 h-10 mb-2"></i>
+            <span id="ld-cover-ph-text" class="text-xs">ยังไม่มีรูปปก Listing</span>
           </div>
         </div>
+        <p id="ld-cover-caption" class="hidden mb-2 text-[10px] text-[var(--muted)] leading-snug"></p>
         <a id="ld-photos-link" href="#" target="_blank" rel="noopener"
            class="hidden w-full flex items-center justify-center gap-2 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--card)] text-xs font-bold text-[var(--accent-text)]">
-          <i data-lucide="folder-open" class="w-4 h-4"></i> ดูรูปทั้งหมด (Google Drive)
+          <i data-lucide="folder-open" class="w-4 h-4"></i> ดูรูป Listing (Google Drive)
         </a>
       </section>
 
@@ -10796,16 +10841,45 @@ function renderLeadDetail(d) {
 
   const coverImg = document.getElementById('ld-cover');
   const coverPh = document.getElementById('ld-cover-ph');
-  if (d.chat_url) {
-    coverImg.src = d.chat_url;
+  const coverPhText = document.getElementById('ld-cover-ph-text');
+  const coverCaption = document.getElementById('ld-cover-caption');
+  const coverUrl = (d.listing_cover_url || '').trim();
+  const ownerCode = (d.owner_code || '').trim();
+  if (coverUrl) {
+    coverImg.src = coverUrl;
+    coverImg.alt = ownerCode ? ('Cover ' + ownerCode) : 'Cover Listing';
     coverImg.classList.remove('hidden');
     coverPh.classList.add('hidden');
-    coverImg.onerror = () => { coverImg.classList.add('hidden'); coverPh.classList.remove('hidden'); };
+    coverImg.onerror = () => {
+      coverImg.classList.add('hidden');
+      coverPh.classList.remove('hidden');
+      if (coverPhText) {
+        coverPhText.textContent = ownerCode
+          ? ('ยังโหลดรูปปก ' + ownerCode + ' ไม่ได้')
+          : 'ยังไม่มีรูปปก Listing';
+      }
+      if (coverCaption) coverCaption.classList.add('hidden');
+    };
+    if (coverCaption) {
+      const bits = [];
+      if (ownerCode) bits.push(ownerCode);
+      if (d.owner_project) bits.push(d.owner_project);
+      else if (d.project) bits.push(d.project);
+      coverCaption.textContent = bits.length ? bits.join(' · ') : '';
+      coverCaption.classList.toggle('hidden', bits.length === 0);
+    }
   } else {
+    coverImg.removeAttribute('src');
     coverImg.classList.add('hidden');
     coverPh.classList.remove('hidden');
+    if (coverPhText) {
+      if (!ownerCode) coverPhText.textContent = 'ยังไม่มีรหัสทรัพย์ที่สนใจ';
+      else if (!d.owner_linked) coverPhText.textContent = 'ยังไม่พบ Listing รหัส ' + ownerCode;
+      else coverPhText.textContent = 'Listing ' + ownerCode + ' ยังไม่มีรูปปก';
+    }
+    if (coverCaption) coverCaption.classList.add('hidden');
   }
-  pdShowLink('ld-photos-link', d.chat_photos_link);
+  pdShowLink('ld-photos-link', d.listing_photos_link || '');
 
   const pipeEl = document.getElementById('ld-pipeline');
   pipeEl.innerHTML = '';

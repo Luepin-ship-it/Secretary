@@ -1,9 +1,13 @@
 <?php
-// create_rich_menu.php
-// สคริปต์ลงทะเบียน Rich Menu ผ่าน LINE Messaging API (Project Antigravity)
-// แถวบน 3 ช่อง = Quick Reply หลัก (Menu · ทรัพย์ · Task) — แสดงถาวรด้านล่างแชท
-
-require_once 'config.php';
+/**
+ * สร้าง Rich Menu ปุ่มเดียว「เริ่ม」— แสดงถาวรด้านล่างแชท
+ * กดแล้วเปิดเมนูหลัก (Quick Reply)
+ *
+ * Usage: php create_rich_menu.php
+ * Optional: php create_rich_menu.php --link-user=8
+ */
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/lib/line_messaging.php';
 
 function rich_menu_qr_postback(string $label, string $cmd): array
 {
@@ -15,158 +19,217 @@ function rich_menu_qr_postback(string $label, string $cmd): array
     ];
 }
 
-// ตรวจสอบการกรอก LINE ACCESS TOKEN
-if (empty(LINE_ACCESS_TOKEN) || LINE_ACCESS_TOKEN === 'akrq9QbZ5...') {
-    die("❌ กรุณาตั้งค่า LINE_ACCESS_TOKEN จริงใน config.php ก่อนรันสคริปต์นี้\n");
-}
-
-// 1. กำหนดโครงสร้างพื้นที่ Rich Menu (2 Rows x 3 Columns)
-// ขนาดทั้งหมด: 2500 x 1686 px (แต่ละช่องกว้างประมาณ 833 px, สูง 843 px)
-$richMenuData = [
-    "size" => [
-        "width" => 2500,
-        "height" => 1686
-    ],
-    "selected" => true,
-    "name" => "Premium AI Agent Menu",
-    "chatBarText" => "💡 เมนูบอท AI",
-    "areas" => [
-        // แถวที่ 1 — ตรงกับ Quick Reply หลัก
-        [
-            "bounds" => ["x" => 0, "y" => 0, "width" => 833, "height" => 843],
-            "action" => rich_menu_qr_postback('Menu', 'menu'),
-        ],
-        [
-            "bounds" => ["x" => 833, "y" => 0, "width" => 833, "height" => 843],
-            "action" => rich_menu_qr_postback('ทรัพย์', 'listing'),
-        ],
-        [
-            "bounds" => ["x" => 1666, "y" => 0, "width" => 834, "height" => 843],
-            "action" => rich_menu_qr_postback('Task', 'tasks'),
-        ],
-        // แถวที่ 2 — ทางลัดเพิ่มเติม
-        [
-            "bounds" => ["x" => 0, "y" => 843, "width" => 833, "height" => 843],
-            "action" => [
-                "type" => "message",
-                "label" => "รายงาน",
-                "text" => "รายงาน"
-            ]
-        ],
-        [
-            "bounds" => ["x" => 833, "y" => 843, "width" => 833, "height" => 843],
-            "action" => [
-                "type" => "message",
-                "label" => "อัปเดตลูกค้า",
-                "text" => "อัปเดตข้อมูลลูกค้า"
-            ]
-        ],
-        [
-            "bounds" => ["x" => 1666, "y" => 843, "width" => 834, "height" => 843],
-            "action" => [
-                "type" => "message",
-                "label" => "ตั้งค่าระบบ",
-                "text" => "register"
-            ]
-        ]
-    ]
-];
-
-echo "1. กำลังส่งโครงสร้าง Rich Menu ไปยัง LINE...\n";
-$richMenuId = createRichMenu($richMenuData);
-
-if ($richMenuId) {
-    echo "✅ สร้าง Rich Menu สำเร็จ! ID: " . $richMenuId . "\n\n";
-    file_put_contents(__DIR__ . '/rich_menu_id.txt', $richMenuId);
-    echo "📝 บันทึก ID ลง rich_menu_id.txt แล้ว (webhook จะผูกเมนูให้เพื่อนใหม่อัตโนมัติ)\n\n";
-
-    // 2. อัปโหลดภาพพื้นหลัง Rich Menu
-    $imagePath = __DIR__ . '/rich_menu_bg.png';
-    if (!file_exists($imagePath)) {
-        die("❌ ไม่พบไฟล์ภาพพื้นหลัง '$imagePath'\nกรุณานำไฟล์ภาพที่ระบบสร้างให้มาวางในโฟลเดอร์โครงการแล้วเปลี่ยนชื่อเป็น rich_menu_bg.png\n");
-    }
-
-    echo "2. กำลังอัปโหลดรูปภาพพื้นหลัง...\n";
-    if (uploadRichMenuImage($richMenuId, $imagePath)) {
-        echo "✅ อัปโหลดรูปภาพสำเร็จ!\n\n";
-
-        // 3. กำหนดให้เป็น Rich Menu เริ่มต้น (Default) สำหรับทดสอบก่อนได้
-        // (หรือจะนำ Rich Menu ID นี้ไปเซฟใน DB เพื่อใช้ผูกเฉพาะกับคนจ่ายเงินแล้วภายหลัง)
-        echo "3. กำลังตั้งค่าให้เป็นเมนูเริ่มต้น (Default Rich Menu)...\n";
-        if (setDefaultRichMenu($richMenuId)) {
-            echo "🎉 เสร็จสิ้น! Rich Menu พร้อมใช้งานบนห้องแชท LINE แล้วครับ\n";
-        } else {
-            echo "⚠️ ไม่สามารถตั้งค่าเป็น Default เมนูหลักได้ แต่ตัวเมนูถูกสร้างเรียบร้อยแล้ว\n";
-        }
-    } else {
-        echo "❌ อัปโหลดรูปภาพล้มเหลว\n";
-    }
-} else {
-    echo "❌ สร้าง Rich Menu ล้มเหลว\n";
-}
-
-
-// ==========================================
-// ฟังก์ชันทำงานร่วมกับ LINE API
-// ==========================================
-
-function createRichMenu($data) {
-    $ch = curl_init("https://api.line.me/v2/bot/richmenu");
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_POST, true);
-    curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data));
-    curl_setopt($ch, CURLOPT_HTTPHEADER, [
-        "Content-Type: application/json",
-        "Authorization: Bearer " . LINE_ACCESS_TOKEN
-    ]);
-
-    $response = curl_exec($ch);
-    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
-
-    if ($httpCode === 200) {
-        $resObj = json_decode($response, true);
-        return $resObj['richMenuId'] ?? null;
-    } else {
-        echo "Error: HTTP Code $httpCode | Response: $response\n";
-        return null;
-    }
-}
-
-function uploadRichMenuImage($richMenuId, $imagePath) {
-    $mimeType = mime_content_type($imagePath);
-    if ($mimeType !== 'image/png' && $mimeType !== 'image/jpeg') {
-        echo "Error: รูปภาพต้องเป็นไฟล์ PNG หรือ JPEG เท่านั้น (ได้รับ $mimeType)\n";
+/** สร้างรูปพื้นหลัง 2500×843 (compact) — โทนสว่าง ปุ่ม「เริ่มเลอ」อย่างเดียว */
+function rich_menu_make_start_image(string $path): bool
+{
+    if (!function_exists('imagecreatetruecolor')) {
+        echo "❌ PHP GD ไม่พร้อม — สร้างรูปไม่ได้\n";
         return false;
     }
 
-    $ch = curl_init("https://api-data.line.me/v2/bot/richmenu/{$richMenuId}/content");
+    $w = 2500;
+    $h = 843;
+    $im = imagecreatetruecolor($w, $h);
+    if ($im === false) {
+        return false;
+    }
+
+    $bg = imagecolorallocate($im, 250, 250, 250);     // light
+    $lime = imagecolorallocate($im, 226, 232, 0);     // #E2E800
+    $textDark = imagecolorallocate($im, 20, 20, 20);
+    $border = imagecolorallocate($im, 220, 220, 220);
+
+    imagefilledrectangle($im, 0, 0, $w, $h, $bg);
+
+    $bw = 1100;
+    $bh = 300;
+    $bx = (int)(($w - $bw) / 2);
+    $by = (int)(($h - $bh) / 2);
+    imagefilledrectangle($im, $bx, $by, $bx + $bw, $by + $bh, $lime);
+    imagerectangle($im, $bx, $by, $bx + $bw, $by + $bh, $border);
+
+    $font = '';
+    $candidates = [
+        __DIR__ . '/assets/fonts/NotoSansThai-Bold.ttf',
+        'C:/Windows/Fonts/cordia.ttf',
+        'C:/Windows/Fonts/cordiau.ttf',
+        'C:/Windows/Fonts/angsana.ttf',
+        'C:/Windows/Fonts/tahoma.ttf',
+        'C:/Windows/Fonts/arial.ttf',
+    ];
+    foreach ($candidates as $c) {
+        if (is_readable($c)) {
+            $font = $c;
+            break;
+        }
+    }
+
+    if ($font !== '' && function_exists('imagettftext')) {
+        $label = 'เริ่มเลอ';
+        $size = 96;
+        $box = imagettfbbox($size, 0, $font, $label);
+        $tw = abs($box[2] - $box[0]);
+        $th = abs($box[7] - $box[1]);
+        $tx = (int)(($w - $tw) / 2);
+        $ty = (int)(($h + $th) / 2) - 8;
+        imagettftext($im, $size, 0, $tx, $ty, $textDark, $font, $label);
+    } else {
+        imagestring($im, 5, (int)(($w / 2) - 40), (int)(($h / 2) - 8), 'START', $textDark);
+    }
+
+    $ok = imagepng($im, $path, 6);
+    imagedestroy($im);
+    return (bool)$ok;
+}
+
+function createRichMenu(array $data): ?string
+{
+    $ch = curl_init('https://api.line.me/v2/bot/richmenu');
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_POST, true);
+    curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data, JSON_UNESCAPED_UNICODE));
+    curl_setopt($ch, CURLOPT_HTTPHEADER, [
+        'Content-Type: application/json',
+        'Authorization: Bearer ' . LINE_ACCESS_TOKEN,
+    ]);
+    $response = curl_exec($ch);
+    $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($httpCode === 200) {
+        $resObj = json_decode((string)$response, true);
+        return $resObj['richMenuId'] ?? null;
+    }
+    echo "Error create: HTTP $httpCode | $response\n";
+    return null;
+}
+
+function uploadRichMenuImage(string $richMenuId, string $imagePath): bool
+{
+    $mimeType = mime_content_type($imagePath) ?: 'image/png';
+    if ($mimeType !== 'image/png' && $mimeType !== 'image/jpeg') {
+        echo "Error: รูปต้องเป็น PNG/JPEG (ได้ $mimeType)\n";
+        return false;
+    }
+    $ch = curl_init('https://api-data.line.me/v2/bot/richmenu/' . rawurlencode($richMenuId) . '/content');
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
     curl_setopt($ch, CURLOPT_POST, true);
     curl_setopt($ch, CURLOPT_POSTFIELDS, file_get_contents($imagePath));
     curl_setopt($ch, CURLOPT_HTTPHEADER, [
-        "Content-Type: " . $mimeType,
-        "Authorization: Bearer " . LINE_ACCESS_TOKEN
+        'Content-Type: ' . $mimeType,
+        'Authorization: Bearer ' . LINE_ACCESS_TOKEN,
     ]);
-
     $response = curl_exec($ch);
-    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
-
-    return $httpCode === 200;
+    if ($httpCode !== 200) {
+        echo "Error upload: HTTP $httpCode | $response\n";
+        return false;
+    }
+    return true;
 }
 
-function setDefaultRichMenu($richMenuId) {
-    $ch = curl_init("https://api.line.me/v2/bot/user/all/richmenu/{$richMenuId}");
+function setDefaultRichMenu(string $richMenuId): bool
+{
+    $ch = curl_init('https://api.line.me/v2/bot/user/all/richmenu/' . rawurlencode($richMenuId));
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
     curl_setopt($ch, CURLOPT_POST, true);
     curl_setopt($ch, CURLOPT_HTTPHEADER, [
-        "Authorization: Bearer " . LINE_ACCESS_TOKEN
+        'Authorization: Bearer ' . LINE_ACCESS_TOKEN,
     ]);
-
     $response = curl_exec($ch);
-    $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
-
-    return $httpCode === 200;
+    if ($httpCode !== 200) {
+        echo "Error default: HTTP $httpCode | $response\n";
+        return false;
+    }
+    return true;
 }
+
+// ---- main ----
+if (empty(LINE_ACCESS_TOKEN) || LINE_ACCESS_TOKEN === 'YOUR_LINE_CHANNEL_ACCESS_TOKEN') {
+    fwrite(STDERR, "❌ ตั้งค่า LINE_ACCESS_TOKEN จริงก่อนรัน\n");
+    exit(1);
+}
+
+$linkUserId = 0;
+foreach ($argv as $arg) {
+    if (str_starts_with($arg, '--link-user=')) {
+        $linkUserId = (int)substr($arg, 12);
+    }
+}
+
+$imagePath = __DIR__ . '/rich_menu_bg.png';
+$forceImage = in_array('--force-image', $argv, true);
+if (!$forceImage && is_readable($imagePath)) {
+    echo "0. ใช้รูปที่มีอยู่แล้ว: $imagePath\n\n";
+} else {
+    echo "0. สร้างรูปพื้นหลังปุ่ม「เริ่ม」...\n";
+    if (!rich_menu_make_start_image($imagePath)) {
+        if (is_readable($imagePath)) {
+            echo "⚠️ GD ไม่พร้อม — ใช้รูปที่มีอยู่แล้วต่อ\n\n";
+        } else {
+            fwrite(STDERR, "❌ สร้างรูปไม่สำเร็จ และไม่มี rich_menu_bg.png\n");
+            exit(1);
+        }
+    } else {
+        echo "✅ บันทึก $imagePath\n\n";
+    }
+}
+
+// Compact rich menu: ปุ่มเดียวเต็มพื้นที่
+$richMenuData = [
+    'size' => [
+        'width' => 2500,
+        'height' => 843,
+    ],
+    'selected' => true,
+    'name' => 'LUEPiN Start',
+    'chatBarText' => 'เมนู',
+    'areas' => [
+        [
+            'bounds' => ['x' => 0, 'y' => 0, 'width' => 2500, 'height' => 843],
+            'action' => rich_menu_qr_postback('เริ่มเลอ', 'menu'),
+        ],
+    ],
+];
+
+echo "1. สร้าง Rich Menu บน LINE...\n";
+$richMenuId = createRichMenu($richMenuData);
+if (!$richMenuId) {
+    exit(1);
+}
+echo "✅ richMenuId=$richMenuId\n";
+file_put_contents(__DIR__ . '/rich_menu_id.txt', $richMenuId);
+echo "📝 บันทึก rich_menu_id.txt\n\n";
+
+echo "2. อัปโหลดรูป...\n";
+if (!uploadRichMenuImage($richMenuId, $imagePath)) {
+    exit(1);
+}
+echo "✅ อัปโหลดรูปแล้ว\n\n";
+
+echo "3. ตั้งเป็น Default Rich Menu...\n";
+if (setDefaultRichMenu($richMenuId)) {
+    echo "✅ ตั้ง default แล้ว (เพื่อนทุกคนจะเห็น)\n";
+} else {
+    echo "⚠️ ตั้ง default ไม่สำเร็จ — จะผูกทีละ user แทน\n";
+}
+
+if ($linkUserId > 0) {
+    $st = $conn->prepare('SELECT line_user_id, user_name FROM users WHERE id = ? LIMIT 1');
+    $st->bind_param('i', $linkUserId);
+    $st->execute();
+    $u = $st->get_result()->fetch_assoc();
+    $st->close();
+    if ($u && trim((string)$u['line_user_id']) !== '') {
+        echo "4. ผูกเมนูให้ {$u['user_name']} ...\n";
+        $ok = line_link_user_rich_menu($u['line_user_id']);
+        echo $ok ? "✅ ผูกแล้ว\n" : "⚠️ ผูกไม่สำเร็จ\n";
+    } else {
+        echo "⚠️ ไม่พบ line_user_id ของ user_id=$linkUserId\n";
+    }
+}
+
+echo "\nเสร็จแล้ว — เปิดแชทเลขา AI ควรเห็นแถบ「เมนู」ด้านล่าง กด「เริ่ม」แล้วจะขึ้น Quick Reply หลัก\n";

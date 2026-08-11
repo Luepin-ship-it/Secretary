@@ -54,6 +54,10 @@ function webhook_menu_escape_text(string $text): bool
 
 function webhook_force_menu_reply(mysqli $conn, array $user, string $replyToken): void
 {
+    $lineUserId = trim((string)($user['line_user_id'] ?? ''));
+    if ($lineUserId !== '' && function_exists('line_link_user_rich_menu')) {
+        line_link_user_rich_menu($lineUserId);
+    }
     if (function_exists('owner_line_clear_draft')) {
         owner_line_clear_draft($conn, (int)$user['id']);
     }
@@ -181,7 +185,23 @@ foreach ($payload['events'] as $event) {
                     continue;
                 }
 
-                if ($lower_text === 'สวัสดี' || $lower_text === 'ลงทะเบียน' || $lower_text === 'กรอกข้อมูลที่ยังไม่ครบ' || strpos($lower_text, 'เชื่อมต่อ google spreadsheet') !== false || strpos($lower_text, 'เชื่อมต่อ backup') !== false) {
+                // ผู้ใช้ที่ลงทะเบียนแล้ว — ไม่ส่ง carousel ต้อนรับซ้ำ
+                // สวัสดี / เมนู → เปิดเมนูหลัก (Quick Reply) + พยายามผูก Rich Menu ถาวร
+                if (
+                    $lower_text === 'สวัสดี'
+                    || $lower_text === 'hello'
+                    || $lower_text === 'hi'
+                    || $lower_text === 'เมนู'
+                    || $lower_text === 'menu'
+                ) {
+                    if (function_exists('line_link_user_rich_menu')) {
+                        line_link_user_rich_menu($line_user_id);
+                    }
+                    webhook_force_menu_reply($conn, $user, $replyToken);
+                    continue;
+                }
+
+                if ($lower_text === 'ลงทะเบียน' || $lower_text === 'กรอกข้อมูลที่ยังไม่ครบ' || strpos($lower_text, 'เชื่อมต่อ google spreadsheet') !== false || strpos($lower_text, 'เชื่อมต่อ backup') !== false) {
                     send_welcome_flex_message($replyToken, $line_user_id);
                     continue;
                 }

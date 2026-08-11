@@ -35,12 +35,12 @@ $version = LUEPIN_POLICY_VERSION;
 
     <section class="space-y-6 text-sm leading-relaxed text-gray-700">
       <div>
-        <h2 class="text-base font-bold text-gray-900 mb-2">1. ข้อมูลเป็นของใคร</h2>
-        <p>Lead · Stock · Project · Task รายงานงาน และข้อมูลที่<strong>คุณ</strong>บันทึก เป็น<strong>ของคุณ</strong> — ทุกสาขาสายงาน LUEPiN เป็นผู้ให้บริการแพลตฟอร์ม (ผู้ประมวลผล) ไม่ใช่เจ้าของเนื้อหาธุรกิจของคุณ</p>
+         <h2 class="text-base font-bold text-gray-900 mb-2">1. ข้อมูลเป็นของใคร</h2>
+          <p>Lead · Stock · Project · Task รายงานงาน และข้อมูลที่<strong>คุณ</strong>บันทึก เป็น<strong>ของคุณ</strong><br>— LUEPiN เป็นผู้ให้บริการแพลตฟอร์ม (ผู้ประมวลผล) ไม่ใช่เจ้าของเนื้อหาธุรกิจของคุณ</p>
       </div>
       <div>
         <h2 class="text-base font-bold text-gray-900 mb-2">2. แยกตามบัญชี</h2>
-        <p>ข้อมูลถูกแยกตาม <strong>LINE ID</strong> ของคุณ ผู้ใช้อื่นในระบบ<strong>ไม่เห็น</strong>ข้อมูลของคุณ สาขาสายงาน (เช่น อสังหาริมทรัพย์ / เมทัลชีท) เปลี่ยนแค่เมนูและฟีเจอร์ ไม่ได้แชร์ข้อมูลข้ามคน หากองค์กรต้องการใช้งานร่วมกันในระดับบริษัท ติดต่อแอดมินผ่าน LINE ของเลขา AI</p>
+        <p>ข้อมูลถูกแยกตาม <strong>LINE ID</strong> ของคุณ ผู้ใช้อื่นในระบบ<strong>ไม่เห็น</strong>ข้อมูลของคุณ ในแต่ละสาขาสายงานจะเปลี่ยนแค่เมนูและฟีเจอร์ ไม่ได้แชร์ข้อมูลข้ามคน หากองค์กรต้องการใช้งานร่วมกันในระดับบริษัท ติดต่อแอดมินผ่าน LINE ของเลขา AI</p>
       </div>
       <div>
         <h2 class="text-base font-bold text-gray-900 mb-2">3. ทีมพัฒนาเห็นอะไร</h2>

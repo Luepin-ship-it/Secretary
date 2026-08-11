@@ -48,23 +48,49 @@ $error_msg = isset($_GET['error']) ? trim($_GET['error']) : '';
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Noto+Sans+Thai:wght@400;500;700&display=swap" rel="stylesheet">
   <link href="<?php echo htmlspecialchars(brand_mark_font_link()); ?>" rel="stylesheet">
   <style>
-    body { font-family: 'Noto Sans Thai', 'DM Sans', sans-serif; }
+    body {
+      font-family: 'Noto Sans Thai', 'DM Sans', sans-serif;
+      background:
+        radial-gradient(ellipse 80% 50% at 50% -10%, rgba(226, 232, 0, 0.18), transparent 55%),
+        linear-gradient(180deg, #FAFAFA 0%, #F0F0F0 100%);
+      color: #141414;
+    }
     h1, h2 { text-wrap: balance; }
     p { text-wrap: pretty; }
     <?php echo brand_mark_css(); ?>
 
+    #slide-viewport { overflow: hidden; }
     #slide-track {
       display: flex;
+      align-items: flex-start;
       transition: transform 0.32s cubic-bezier(0.4, 0, 0.2, 1);
       will-change: transform;
     }
-    .intro-slide {
-      flex: 0 0 100%;
-      min-width: 0;
+    .intro-slide { flex: 0 0 100%; min-width: 0; }
+    .intro-dot { transition: background 0.2s, transform 0.2s; background: #D4D4D4; }
+    .intro-dot.active { background: #E2E800; transform: scale(1.15); box-shadow: 0 0 0 2px rgba(20, 20, 20, 0.12); }
+
+    .intro-card {
+      background: #FFFFFF;
+      border: 1px solid #E5E5E5;
+      border-radius: 1rem;
+      box-shadow: 0 1px 2px rgba(20, 20, 20, 0.04), 0 8px 24px rgba(20, 20, 20, 0.04);
     }
-    .intro-dot.active { background: #E2E800; }
-    .intro-dot { transition: background 0.2s, transform 0.2s; }
-    .intro-dot.active { transform: scale(1.15); }
+    .intro-icon {
+      width: 3rem; height: 3rem;
+      border-radius: 0.75rem;
+      background: #E2E800;
+      color: #141414;
+      display: flex; align-items: center; justify-content: center;
+      margin-bottom: 1rem;
+    }
+    .intro-step {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: #5C6100;
+      margin-bottom: 0.25rem;
+    }
 
     .struct-tab {
       cursor: pointer;
@@ -72,28 +98,27 @@ $error_msg = isset($_GET['error']) ? trim($_GET['error']) : '';
     }
     .struct-tab[aria-selected="true"] {
       border-color: #E2E800;
-      background: rgba(226, 232, 0, 0.12);
-      color: #F0F0F0;
+      background: rgba(226, 232, 0, 0.28);
+      color: #141414;
+      font-weight: 700;
     }
-    .struct-panel {
-      animation: structFade 0.2s ease-out;
-    }
+    .struct-panel { animation: structFade 0.2s ease-out; }
     @keyframes structFade {
       from { opacity: 0; transform: translateY(4px); }
       to { opacity: 1; transform: translateY(0); }
     }
   </style>
 </head>
-<body class="min-h-screen flex flex-col items-center justify-center bg-[#141414] p-4">
+<body class="min-h-screen flex flex-col items-center justify-center p-4">
 
   <div class="w-full max-w-md">
     <!-- โลโก้ -->
     <div class="flex justify-center mb-6">
-      <?php render_luepin_mark('lg', 'dark'); ?>
+      <?php render_luepin_mark('lg', 'light'); ?>
     </div>
 
     <?php if ($error_msg !== ''): ?>
-      <div class="mb-4 px-4 py-3 rounded-lg bg-red-500/10 text-red-400 text-sm">
+      <div class="mb-4 px-4 py-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm">
         <?php echo htmlspecialchars($error_msg); ?>
       </div>
     <?php endif; ?>
@@ -103,23 +128,23 @@ $error_msg = isset($_GET['error']) ? trim($_GET['error']) : '';
 
         <!-- ① เราเป็นใคร -->
         <section class="intro-slide px-0.5" data-slide="0">
-          <div class="bg-[#1C1C1C] border border-[#2A2A2A] rounded-2xl p-6 sm:p-8 min-h-[320px] flex flex-col">
-            <div class="w-12 h-12 rounded-xl bg-[#E2E800]/15 border border-[#E2E800]/30 flex items-center justify-center mb-4">
-              <i data-lucide="sparkles" class="w-6 h-6 text-[#E2E800]"></i>
+          <div class="intro-card p-6 sm:p-8">
+            <div class="intro-icon">
+              <i data-lucide="sparkles" class="w-6 h-6"></i>
             </div>
-            <p class="text-[10px] font-bold text-[#E2E800] mb-1">1 / 6</p>
-            <h2 class="text-xl font-bold text-[#F0F0F0] mb-3">เลขา AI คืออะไร?</h2>
-            <p class="text-sm text-[#D6D6D6] leading-relaxed">
-              ผู้ช่วย AI สำหรับ<strong class="text-[#F0F0F0]">งานขาย</strong> — ช่วยดูแลลูกค้า งานที่ต้องทำ และเป้ายอด ครบวงจรในที่เดียว
+            <p class="intro-step">1 / 6</p>
+            <h2 class="text-xl font-bold text-[#141414] mb-3">เลขา AI คืออะไร?</h2>
+            <p class="text-sm text-[#4A4A4A] leading-relaxed">
+              ผู้ช่วย AI สำหรับ<strong class="text-[#141414]">งานขาย</strong> — ช่วยดูแลลูกค้า งานที่ต้องทำ และเป้ายอด ครบวงจรในที่เดียว
               ใช้ได้กับทีมขายหลายสายงาน
             </p>
-            <p class="text-sm text-[#D6D6D6] leading-relaxed mt-3 flex-1">
+            <p class="text-sm text-[#4A4A4A] leading-relaxed mt-3">
               คุยผ่าน LINE แล้วเปิด Dashboard บนเว็บเพื่อทำงานแบบเต็มจอ
             </p>
           </div>
           
           <div class="mt-5 flex justify-center">
-            <button type="button" onclick="goTo(LOGIN_INDEX, true)" class="text-sm text-[#F0F0F0] hover:text-[#E2E800] font-medium underline underline-offset-4 transition inline-flex items-center gap-1.5">
+            <button type="button" onclick="goTo(LOGIN_INDEX, true)" class="text-sm text-[#4A4A4A] hover:text-[#141414] font-medium underline underline-offset-4 transition inline-flex items-center gap-1.5">
               มีบัญชีอยู่แล้ว? เข้าสู่ระบบเลย <i data-lucide="arrow-right" class="w-4 h-4"></i>
             </button>
           </div>
@@ -127,59 +152,59 @@ $error_msg = isset($_GET['error']) ? trim($_GET['error']) : '';
 
         <!-- ② การเก็บข้อมูล -->
         <section class="intro-slide px-0.5" data-slide="1">
-          <div class="bg-[#1C1C1C] border border-[#2A2A2A] rounded-2xl p-6 sm:p-8 min-h-[320px] flex flex-col">
-            <div class="w-12 h-12 rounded-xl bg-[#E2E800]/15 border border-[#E2E800]/30 flex items-center justify-center mb-4">
-              <i data-lucide="archive" class="w-6 h-6 text-[#E2E800]"></i>
+          <div class="intro-card p-6 sm:p-8">
+            <div class="intro-icon">
+              <i data-lucide="archive" class="w-6 h-6"></i>
             </div>
-            <p class="text-[10px] font-bold text-[#E2E800] mb-1">2 / 6</p>
-            <h2 class="text-xl font-bold text-[#F0F0F0] mb-3">การเก็บข้อมูล</h2>
-            <p class="text-sm text-[#D6D6D6] leading-relaxed">
-              ขณะใช้งานหรือสมาชิกที่ต่ออายุ ดูข้อมูลย้อนหลังได้ <b class="text-[#F0F0F0]">1 ปี</b><br>
+            <p class="intro-step">2 / 6</p>
+            <h2 class="text-xl font-bold text-[#141414] mb-3">การเก็บข้อมูล</h2>
+            <p class="text-sm text-[#4A4A4A] leading-relaxed">
+              ขณะใช้งานหรือสมาชิกที่ต่ออายุ ดูข้อมูลย้อนหลังได้ <b class="text-[#141414]">1 ปี</b><br>
               ต้องการเก็บนานกว่านี้ — ดูเงื่อนไขในนโยบายข้อมูล
             </p>
-            <p class="text-sm text-[#D6D6D6] leading-relaxed mt-3 flex-1">
+            <p class="text-sm text-[#4A4A4A] leading-relaxed mt-3">
               หากไม่ต่ออายุ ระบบจะปิดการใช้งาน<br>
               ข้อมูลที่คุณบันทึกเป็นของคุณ<br>
-              ยังเข้าดูและส่งออกได้อีก <b class="text-[#F0F0F0]">3 เดือน</b> ก่อนลบจากเซิร์ฟเวอร์ของเรา
+              ยังเข้าดูและส่งออกได้อีก <b class="text-[#141414]">3 เดือน</b> ก่อนลบจากเซิร์ฟเวอร์ของเรา
             </p>
           </div>
         </section>
 
         <!-- ③ ข้อมูลส่วนตัว -->
         <section class="intro-slide px-0.5" data-slide="2">
-          <div class="bg-[#1C1C1C] border border-[#2A2A2A] rounded-2xl p-6 sm:p-8 min-h-[360px] flex flex-col">
-            <div class="w-12 h-12 rounded-xl bg-[#E2E800]/15 border border-[#E2E800]/30 flex items-center justify-center mb-4">
-              <i data-lucide="shield-check" class="w-6 h-6 text-[#E2E800]"></i>
+          <div class="intro-card p-6 sm:p-8">
+            <div class="intro-icon">
+              <i data-lucide="shield-check" class="w-6 h-6"></i>
             </div>
-            <p class="text-[10px] font-bold text-[#E2E800] mb-1">3 / 6</p>
-            <h2 class="text-xl font-bold text-[#F0F0F0] mb-3">ข้อมูลของคุณ</h2>
-            <p class="text-sm text-[#D6D6D6] leading-relaxed">
-              ข้อมูล <b class="text-[#F0F0F0]">Lead · Stock · Project · Task</b> และงานที่คุณบันทึก<br>
+            <p class="intro-step">3 / 6</p>
+            <h2 class="text-xl font-bold text-[#141414] mb-3">ข้อมูลของคุณ</h2>
+            <p class="text-sm text-[#4A4A4A] leading-relaxed">
+              ข้อมูล <b class="text-[#141414]">Lead · Stock · Project · Task</b> และงานที่คุณบันทึก<br>
               เป็นของคุณคนเดียว — ทุกสาขาสายงาน<br>
-              ทีมพัฒนา<strong class="text-[#F0F0F0]">ไม่เห็นข้อมูลจริง</strong><br>
+              ทีมพัฒนา<strong class="text-[#141414]">ไม่เห็นข้อมูลจริง</strong><br>
               เห็นเฉพาะบางส่วนที่ปิดบังแล้ว เพื่อนำไปฝึก AI ให้ฉลาดขึ้น
             </p>
             <p class="text-sm mt-3">
-              <a href="privacy.php" target="_blank" rel="noopener" class="text-[#E2E800] underline underline-offset-2 text-xs font-medium">อ่านนโยบายข้อมูลฉบับเต็ม →</a>
+              <a href="privacy.php" target="_blank" rel="noopener" class="text-[#5C6100] underline underline-offset-2 text-xs font-medium hover:text-[#141414]">อ่านนโยบายข้อมูลฉบับเต็ม →</a>
             </p>
             <!-- พื้นที่สำหรับภาพตัวอย่าง (ใส่รูปภายหลัง) -->
-            <div id="intro-privacy-preview" class="mt-4 rounded-xl border border-dashed border-[#3A3A3A] bg-[#232323] aspect-[4/3] flex flex-col items-center justify-center text-center p-4">
+            <div id="intro-privacy-preview" class="mt-4 rounded-xl border border-dashed border-[#D4D4D4] bg-[#F7F7F7] aspect-[4/3] flex flex-col items-center justify-center text-center p-4">
               <i data-lucide="image" class="w-8 h-8 text-[#979797] mb-2"></i>
-              <p class="text-[10px] text-[#979797] leading-relaxed">ภาพตัวอย่างข้อมูลที่ทีมพัฒนาเห็น<br>จะเพิ่มภายหลัง</p>
+              <p class="text-[10px] text-[#7A7A7A] leading-relaxed">ภาพตัวอย่างข้อมูลที่ทีมพัฒนาเห็น<br>จะเพิ่มภายหลัง</p>
             </div>
           </div>
         </section>
 
         <!-- ④ ข้อมูลแยกตามบัญชี -->
         <section class="intro-slide px-0.5" data-slide="3">
-          <div class="bg-[#1C1C1C] border border-[#2A2A2A] rounded-2xl p-6 sm:p-8 min-h-[360px] flex flex-col">
-            <div class="w-12 h-12 rounded-xl bg-[#E2E800]/15 border border-[#E2E800]/30 flex items-center justify-center mb-4">
-              <i data-lucide="database" class="w-6 h-6 text-[#E2E800]"></i>
+          <div class="intro-card p-6 sm:p-8">
+            <div class="intro-icon">
+              <i data-lucide="database" class="w-6 h-6"></i>
             </div>
-            <p class="text-[10px] font-bold text-[#E2E800] mb-1">4 / 6</p>
-            <h2 class="text-xl font-bold text-[#F0F0F0] mb-3">ข้อมูลแยกตามบัญชี</h2>
-            <p class="text-sm text-[#D6D6D6] leading-relaxed flex-1">
-              ข้อมูลถูกเก็บ<strong class="text-[#F0F0F0]">แยกตาม LINE ID</strong> ของคุณ — แต่ละบัญชีไม่ปนกับผู้ใช้อื่น<br>
+            <p class="intro-step">4 / 6</p>
+            <h2 class="text-xl font-bold text-[#141414] mb-3">ข้อมูลแยกตามบัญชี</h2>
+            <p class="text-sm text-[#4A4A4A] leading-relaxed">
+              ข้อมูลถูกเก็บ<strong class="text-[#141414]">แยกตาม LINE ID</strong> ของคุณ — แต่ละบัญชีไม่ปนกับผู้ใช้อื่น<br>
               คุณเห็นและจัดการได้เฉพาะข้อมูลของตัวเอง ผ่าน Dashboard และ LINE ของคุณเท่านั้น
             </p>
           </div>
@@ -187,48 +212,48 @@ $error_msg = isset($_GET['error']) ? trim($_GET['error']) : '';
 
         <!-- ⑤ โครงสร้างเริ่มต้น -->
         <section class="intro-slide px-0.5" data-slide="4">
-          <div class="bg-[#1C1C1C] border border-[#2A2A2A] rounded-2xl p-6 sm:p-8 min-h-[480px] flex flex-col">
-            <div class="w-12 h-12 rounded-xl bg-[#E2E800]/15 border border-[#E2E800]/30 flex items-center justify-center mb-4">
-              <i data-lucide="layout-grid" class="w-6 h-6 text-[#E2E800]"></i>
+          <div class="intro-card p-6 sm:p-8">
+            <div class="intro-icon">
+              <i data-lucide="layout-grid" class="w-6 h-6"></i>
             </div>
-            <p class="text-[10px] font-bold text-[#E2E800] mb-1">5 / 6</p>
-            <h2 class="text-xl font-bold text-[#F0F0F0] mb-3">โครงสร้างเริ่มต้น</h2>
-            <p class="text-sm text-[#D6D6D6] leading-relaxed">
-              โครงสร้างและเครื่องมือนี้ เริ่มจากงาน<strong class="text-[#F0F0F0]">ที่ปรึกษาอสังหาริมทรัพย์</strong>
+            <p class="intro-step">5 / 6</p>
+            <h2 class="text-xl font-bold text-[#141414] mb-3">โครงสร้างเริ่มต้น</h2>
+            <p class="text-sm text-[#4A4A4A] leading-relaxed">
+              โครงสร้างและเครื่องมือนี้ เริ่มจากงาน<strong class="text-[#141414]">ที่ปรึกษาอสังหาริมทรัพย์</strong>
             </p>
 
-            <div id="struct-demo" class="mt-3 rounded-xl border border-[#2A2A2A] bg-[#232323] p-4">
+            <div id="struct-demo" class="mt-3 rounded-xl border border-[#E5E5E5] bg-[#F7F7F7] p-4">
               <div class="flex items-center justify-between gap-2 mb-2">
-                <p class="text-[10px] font-bold text-[#979797] flex items-center gap-1.5">
+                <p class="text-[10px] font-bold text-[#7A7A7A] flex items-center gap-1.5">
                   <i data-lucide="layers" class="w-3.5 h-3.5"></i>
                   โครงสร้างมาตรฐาน
                 </p>
-                <span class="text-[9px] text-[#979797] shrink-0">กดเมนูเพื่อลองดู</span>
+                <span class="text-[9px] text-[#7A7A7A] shrink-0">กดเมนูเพื่อลองดู</span>
               </div>
               <div class="flex flex-wrap gap-1.5" role="tablist" aria-label="เมนู Dashboard ตัวอย่าง">
                 <?php $first_nav = true; foreach ($default_nav_items as $nav_key => $nav_meta): ?>
                 <button type="button"
-                        class="struct-tab inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded-md bg-[#1C1C1C] border border-[#3A3A3A] text-[#D6D6D6]"
+                        class="struct-tab inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded-md bg-white border border-[#D4D4D4] text-[#4A4A4A]"
                         role="tab"
                         aria-selected="<?php echo $first_nav ? 'true' : 'false'; ?>"
                         data-struct-key="<?php echo htmlspecialchars($nav_key); ?>"
                         id="struct-tab-<?php echo htmlspecialchars($nav_key); ?>">
-                  <i data-lucide="<?php echo htmlspecialchars($nav_meta['icon']); ?>" class="w-3 h-3 text-[#E2E800]"></i>
+                  <i data-lucide="<?php echo htmlspecialchars($nav_meta['icon']); ?>" class="w-3 h-3 text-[#5C6100]"></i>
                   <?php echo htmlspecialchars($nav_meta['label']); ?>
                 </button>
                 <?php $first_nav = false; endforeach; ?>
               </div>
-              <div id="struct-panel" class="struct-panel mt-2 rounded-lg bg-[#1C1C1C] border border-[#3A3A3A] p-3 min-h-[92px]" role="tabpanel" aria-live="polite">
-                <p id="struct-panel-title" class="text-xs font-bold text-[#F0F0F0] flex items-center gap-1.5">
-                  <i id="struct-panel-icon" data-lucide="layout-dashboard" class="w-3.5 h-3.5 text-[#E2E800]"></i>
+              <div id="struct-panel" class="struct-panel mt-2 rounded-lg bg-white border border-[#E5E5E5] p-3 min-h-[92px]" role="tabpanel" aria-live="polite">
+                <p id="struct-panel-title" class="text-xs font-bold text-[#141414] flex items-center gap-1.5">
+                  <i id="struct-panel-icon" data-lucide="layout-dashboard" class="w-3.5 h-3.5 text-[#5C6100]"></i>
                   <span>หลัก</span>
                 </p>
-                <p id="struct-panel-desc" class="text-[10px] text-[#979797] mt-1 leading-relaxed"></p>
+                <p id="struct-panel-desc" class="text-[10px] text-[#7A7A7A] mt-1 leading-relaxed"></p>
                 <ul id="struct-panel-rows" class="mt-2 space-y-1"></ul>
               </div>
-              <p class="text-[9px] text-[#979797] mt-2 leading-relaxed">* ตัวเลขและชื่อเป็นตัวอย่าง — ไม่ใช่ข้อมูลจริง</p>
+              <p class="text-[9px] text-[#7A7A7A] mt-2 leading-relaxed">* ตัวเลขและชื่อเป็นตัวอย่าง — ไม่ใช่ข้อมูลจริง</p>
               <?php if ($structure_preview_url !== ''): ?>
-              <a href="<?php echo htmlspecialchars($structure_preview_url); ?>" target="_blank" rel="noopener" class="inline-flex items-center gap-1 mt-2 text-[10px] text-[#E2E800] underline underline-offset-2 font-medium">
+              <a href="<?php echo htmlspecialchars($structure_preview_url); ?>" target="_blank" rel="noopener" class="inline-flex items-center gap-1 mt-2 text-[10px] text-[#5C6100] underline underline-offset-2 font-medium hover:text-[#141414]">
                 <i data-lucide="external-link" class="w-3 h-3"></i> ดูภาพโครงสร้างเต็ม →
               </a>
               <?php endif; ?>
@@ -238,13 +263,13 @@ $error_msg = isset($_GET['error']) ? trim($_GET['error']) : '';
 
         <!-- ⑥ เข้าสู่ระบบ -->
         <section class="intro-slide px-0.5" data-slide="5">
-          <div class="bg-[#1C1C1C] border border-[#2A2A2A] rounded-2xl p-6 sm:p-8 text-center">
-            <p class="text-[10px] font-bold text-[#E2E800] mb-3">6 / 6</p>
-            <h1 class="text-xl font-bold text-[#F0F0F0] mb-1">ยินดีต้อนรับสู่ เลขา AI</h1>
-            <p class="text-xs text-[#979797] mb-5">พร้อมแล้วเข้าใช้งานได้เลย</p>
+          <div class="intro-card p-6 sm:p-8 text-center">
+            <p class="intro-step mb-3">6 / 6</p>
+            <h1 class="text-xl font-bold text-[#141414] mb-1">ยินดีต้อนรับสู่ เลขา AI</h1>
+            <p class="text-xs text-[#7A7A7A] mb-5">พร้อมแล้วเข้าใช้งานได้เลย</p>
 
             <?php if ($config_ready): ?>
-              <p class="text-[#D6D6D6] text-sm mb-6 leading-relaxed">ระบบใช้ LINE ID เป็นบัญชีของคุณ<br>เว็บกับเลขา AI ใน LINE จะต้องเป็นคนเดียวกัน<br><span class="text-[#979797] text-xs">ครั้งแรกจะพาไปลงทะเบียนก่อนเข้า Dashboard</span></p>
+              <p class="text-[#4A4A4A] text-sm mb-6 leading-relaxed">ระบบใช้ LINE ID เป็นบัญชีของคุณ<br>เว็บกับเลขา AI ใน LINE จะต้องเป็นคนเดียวกัน<br><span class="text-[#7A7A7A] text-xs">ครั้งแรกจะพาไปลงทะเบียนก่อนเข้า Dashboard</span></p>
               <a href="<?php echo htmlspecialchars($login_url); ?>"
                  id="line-login-btn"
                  onclick="localStorage.setItem('has_seen_onboarding', 'true');"
@@ -252,17 +277,20 @@ $error_msg = isset($_GET['error']) ? trim($_GET['error']) : '';
                 เข้าสู่ระบบด้วย LINE
               </a>
             <?php else: ?>
-              <div class="text-left text-sm text-[#D6D6D6] space-y-3">
-                <p class="font-bold text-[#E2E800]">⚠️ ยังไม่ได้ตั้งค่า LINE Login Channel</p>
+              <div class="text-left text-sm text-[#4A4A4A] space-y-3">
+                <p class="font-bold text-[#141414] flex items-center gap-1.5">
+                  <i data-lucide="alert-triangle" class="w-4 h-4 text-[#5C6100]"></i>
+                  ยังไม่ได้ตั้งค่า LINE Login Channel
+                </p>
                 <p>ให้ทำตามขั้นตอนนี้ก่อน:</p>
-                <ol class="list-decimal list-inside space-y-1.5 text-[#979797]">
-                  <li>เข้า <a class="text-[#E2E800] underline" href="https://developers.line.biz/console/" target="_blank">LINE Developers Console</a></li>
-                  <li>เลือก Provider <b>เดียวกับ</b> Messaging API ที่ใช้อยู่</li>
-                  <li>สร้าง Channel ใหม่ ประเภท <b>LINE Login</b></li>
+                <ol class="list-decimal list-inside space-y-1.5 text-[#7A7A7A]">
+                  <li>เข้า <a class="text-[#5C6100] underline hover:text-[#141414]" href="https://developers.line.biz/console/" target="_blank">LINE Developers Console</a></li>
+                  <li>เลือก Provider <b class="text-[#141414]">เดียวกับ</b> Messaging API ที่ใช้อยู่</li>
+                  <li>สร้าง Channel ใหม่ ประเภท <b class="text-[#141414]">LINE Login</b></li>
                   <li>ที่แท็บ LINE Login ใส่ Callback URL:<br>
-                    <code class="block mt-1 px-2 py-1.5 bg-[#232323] text-[#D6D6D6] rounded text-xs break-all"><?php echo htmlspecialchars(auth_callback_url()); ?></code>
+                    <code class="block mt-1 px-2 py-1.5 bg-[#F0F0F0] text-[#4A4A4A] border border-[#E5E5E5] rounded text-xs break-all"><?php echo htmlspecialchars(auth_callback_url()); ?></code>
                   </li>
-                  <li>คัดลอก <b>Channel ID</b> และ <b>Channel Secret</b> ไปใส่ใน <code class="bg-[#232323] px-1 rounded">config.php</code></li>
+                  <li>คัดลอก <b class="text-[#141414]">Channel ID</b> และ <b class="text-[#141414]">Channel Secret</b> ไปใส่ใน <code class="bg-[#F0F0F0] border border-[#E5E5E5] px-1 rounded">config.php</code></li>
                 </ol>
               </div>
             <?php endif; ?>
@@ -274,17 +302,17 @@ $error_msg = isset($_GET['error']) ? trim($_GET['error']) : '';
 
     <!-- นำทาง -->
     <div class="mt-5 flex items-center justify-between gap-3 px-1">
-      <button type="button" id="intro-prev" class="w-10 h-10 rounded-xl border border-[#2A2A2A] bg-[#1C1C1C] flex items-center justify-center text-[#979797] hover:text-[#F0F0F0] active:scale-95 transition disabled:opacity-30" aria-label="ก่อนหน้า">
+      <button type="button" id="intro-prev" class="w-10 h-10 rounded-xl border border-[#E5E5E5] bg-white shadow-sm flex items-center justify-center text-[#7A7A7A] hover:text-[#141414] hover:border-[#D4D4D4] active:scale-95 transition disabled:opacity-30" aria-label="ก่อนหน้า">
         <i data-lucide="chevron-left" class="w-5 h-5"></i>
       </button>
 
       <div id="intro-dots" class="flex items-center gap-2" aria-hidden="true">
         <?php for ($i = 0; $i < 6; $i++): ?>
-          <span class="intro-dot w-2 h-2 rounded-full bg-[#2A2A2A]<?php echo $i === 0 ? ' active' : ''; ?>"></span>
+          <span class="intro-dot w-2 h-2 rounded-full<?php echo $i === 0 ? ' active' : ''; ?>"></span>
         <?php endfor; ?>
       </div>
 
-      <button type="button" id="intro-next" class="min-w-[5.5rem] h-10 px-4 rounded-xl bg-[#E2E800] text-[#141414] text-sm font-bold active:scale-95 transition">
+      <button type="button" id="intro-next" class="min-w-[5.5rem] h-10 px-4 rounded-xl bg-[#E2E800] text-[#141414] text-sm font-bold border border-[#141414]/10 shadow-sm active:scale-95 transition hover:brightness-95">
         ถัดไป
       </button>
     </div>
@@ -307,9 +335,22 @@ $error_msg = isset($_GET['error']) ? trim($_GET['error']) : '';
 
     let index = 0;
     const track = document.getElementById('slide-track');
+    const viewport = document.getElementById('slide-viewport');
     const prevBtn = document.getElementById('intro-prev');
     const nextBtn = document.getElementById('intro-next');
     const dots = document.querySelectorAll('.intro-dot');
+
+    // ล็อกความสูงตามสไลด์ที่สูงสุด — แถบนำทางไม่กระโดดตอนเปลี่ยนหน้า
+    function lockViewportHeight() {
+      const prevHeight = viewport.style.height;
+      viewport.style.height = 'auto';
+      let max = 0;
+      Array.from(track.children).forEach(slide => {
+        max = Math.max(max, slide.offsetHeight);
+      });
+      viewport.style.height = (max || 0) + 'px';
+      if (!max && prevHeight) viewport.style.height = prevHeight;
+    }
 
     function goTo(i, force) {
       const next = Math.max(0, Math.min(TOTAL - 1, i));
@@ -328,7 +369,6 @@ $error_msg = isset($_GET['error']) ? trim($_GET['error']) : '';
       else document.getElementById('line-login-btn')?.focus();
     });
 
-    const viewport = document.getElementById('slide-viewport');
     let touchX = 0;
     viewport.addEventListener('touchstart', e => { touchX = e.touches[0].clientX; }, { passive: true });
     viewport.addEventListener('touchend', e => {
@@ -336,6 +376,7 @@ $error_msg = isset($_GET['error']) ? trim($_GET['error']) : '';
       if (dx < -40) goTo(index + 1);
       else if (dx > 40) goTo(index - 1);
     }, { passive: true });
+    window.addEventListener('resize', lockViewportHeight);
 
     function renderStructPanel(key) {
       const nav = STRUCT_DEMO.nav[key];
@@ -363,12 +404,13 @@ $error_msg = isset($_GET['error']) ? trim($_GET['error']) : '';
       descEl.textContent = panel.desc;
       rowsEl.innerHTML = (panel.rows || []).map(row =>
         `<li class="flex items-start justify-between gap-2 text-[10px]">
-          <span class="text-[#D6D6D6]">${row.label}</span>
-          <span class="text-[#979797] shrink-0">${row.value}</span>
+          <span class="text-[#4A4A4A]">${row.label}</span>
+          <span class="text-[#7A7A7A] shrink-0">${row.value}</span>
         </li>`
       ).join('');
 
       if (window.lucide) lucide.createIcons();
+      lockViewportHeight();
     }
 
     document.querySelectorAll('.struct-tab').forEach(btn => {
@@ -379,6 +421,7 @@ $error_msg = isset($_GET['error']) ? trim($_GET['error']) : '';
     }
 
     goTo(initialSlideToUse, true);
+    requestAnimationFrame(lockViewportHeight);
     if (window.lucide) lucide.createIcons();
   </script>
 </body>
